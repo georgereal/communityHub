@@ -407,6 +407,38 @@ function resolveRoute(method, parts, body, query) {
                 bodyPatch: { id: c, recurring_id: c },
             };
         }
+        if (b === 'recurring' && c && m === 'POST' && parts[3] === 'close-together') {
+            return {
+                kind: 'mutation',
+                action: 'closeExpensePlanOccurrencesTogether',
+                collection: 'finance_config',
+                bodyPatch: { id: c, recurring_id: c },
+            };
+        }
+        if (b === 'items' && c && m === 'POST' && parts[3] === 'doc') {
+            return {
+                kind: 'mutation',
+                action: 'linkExpensePlanItemDoc',
+                collection: 'finance_config',
+                bodyPatch: { id: c, item_id: c },
+            };
+        }
+        if (b === 'recurring' && c && m === 'POST' && parts[3] === 'unlink') {
+            return {
+                kind: 'mutation',
+                action: 'unlinkExpensePlanOccurrences',
+                collection: 'finance_config',
+                bodyPatch: { id: c, recurring_id: c },
+            };
+        }
+        if (b === 'recurring' && c && m === 'POST' && parts[3] === 'relink') {
+            return {
+                kind: 'mutation',
+                action: 'relinkExpensePlanOccurrencesTogether',
+                collection: 'finance_config',
+                bodyPatch: { id: c, recurring_id: c },
+            };
+        }
         if (b === 'recurring' && c && m === 'POST' && parts[3] === 'occurrence-doc') {
             return {
                 kind: 'mutation',

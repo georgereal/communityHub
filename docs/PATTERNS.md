@@ -326,6 +326,46 @@ re-renders from fresh server data.
 - Bank statement imports go through `bankStatementOrdering.js` for line
   ordering, then `bankClassificationRules.js` for auto-categorization.
 
+### Bills & receipts Excel — review before write
+
+**Files:** `apps/new/src/financeNew/financeDocuments.js`,
+`apps/new/src/financeApp/html/docs.html`,
+`apps/new/src/financeApp/finance-app.css`,
+`apps/new/api/finance-mongo-mutations.js`
+
+`Import Excel` on Bills & receipts is a **two-step staged import**. Parsing the
+workbook never writes vouchers directly; it opens the centered review modal
+(`fn-fdoc-import-modal`) and the user must edit/confirm rows before
+`importFinanceDocuments` is called.
+
+- Every parsed row is editable: date, kind, vendor, particulars, category,
+  sub-category, amount, payment mode, and cheque/UTR reference. Unchecked rows
+  are excluded. Rows with invalid dates/amounts or missing cheque/online refs
+  block the submit button.
+- Dates are stored internally as ISO `YYYY-MM-DD`, but the review input uses
+  unambiguous `dd-mmm-yy` text (`05-Nov-26`). Numeric text dates default to
+  Indian `DD/MM`, while unambiguous `MM/DD` values such as `12/31/2026` still
+  parse. Ambiguous values such as `05/06/26` are flagged and show which order
+  was used. The modal's slash-date selector re-parses only unedited numeric
+  text dates; native Excel date cells cannot reliably expose the user's
+  original typed order, so correct those with the date input or the row/bulk
+  swap action.
+- Category and sub-category mirror the ledger/Bills row classification editors.
+  Category options come from `buildCategoryOptions(kind)`; typed values are
+  matched case-insensitively and canonicalized where possible. Selecting a
+  different category clears the dependent sub-category. Sub-category options
+  are rebuilt from the currently resolved category through
+  `buildSubCategoryOptions(cat)`. Sub-category applies only to expense rows;
+  income rows disable/clear it and import it as `null`. Custom values remain
+  possible through the combobox's `+ Add` path, which registers them into the
+  shared masters immediately like the row editors. Free-typed custom values are
+  also accepted and are registered after a successful import.
+- Blank/unreadable dates still default to today, but are flagged for review
+  instead of being silently committed.
+- The reviewed payment mode is authoritative: cash/cheque/online rows import as
+  `paid`, unpaid rows as `unpaid`. The server must preserve that reviewed
+  status rather than inferring it loosely from the notes text.
+
 ---
 ## 12. Finance — Classic vs New segregation
 
@@ -406,6 +446,67 @@ never forward. `applyExpensePlanActual()` / `reopenExpensePlanActual()` in
 writes **only** `occurrence_finance_docs[plan_date]`. Do NOT reuse
 `setExpensePlanOccurrenceStatus` for bill links — its `planned` branch clears
 ledger links and completion state.
+
+### One ledger payment closing several installments
+
+`closeExpensePlanOccurrencesTogether` (`POST /api/finance/expense-plan/recurring/:id/close-together`,
+body `{ transaction_id, allocations: { 'YYYY-MM-DD': amount } }`) closes several open
+installments of one recurring template with a single ledger OUT row.
+
+- Every covered date gets `occurrence_links[date] = txnId`, so the same ledger id
+  appears under several dates. The ledger row's `expense_plan_ref` carries only the
+  first date (metadata only).
+- Each allocation is stored as `occurrence_amounts[date]`, so the table, the
+  installment list and the paid subtotal show what was actually paid, not the planned
+  amount. The template `amount` is untouched.
+- Server rules: allocations must sum to the payment (±0.01), every amount must be > 0,
+  and any date already in `completed_dates` is rejected with 409. The 409 is the
+  duplicate guard against double submits and stale tabs.
+- UI: tick open installments in the recurring detail panel, then **Pay selected
+  together**. The complete/link modal runs in `mode: 'multi'`: pick the ledger payment
+  and adjust the prefilled split (`splitPaymentAcrossInstallments` fills each to its
+  planned amount in date order, and the last installment takes the remainder).
+- Bills linked to the covered installments are **not** re-amounted. One bill can't
+  mirror several installments, so the amount-mirroring rule in §13 applies.
+- Reopening one covered period uses the existing per-date reopen and clears only that
+  date's link and amount.
+- **Correcting the payment:** `relinkExpensePlanOccurrencesTogether` (`.../recurring/:id/relink`)
+  re-points an already-closed group at another ledger payment and replaces the shares.
+  Every date must already be completed, and the group keeps its dates. The old payment's
+  back-ref is cleared only when no date still uses it. The detail panel's **Change ledger
+  payment** button opens this flow, so done installments never relink one date alone.
+- **Every ledger-paid close uses the picker.** "Mark period complete" with nothing ticked
+  opens the same picker with that one installment, so a partial or over payment is split and
+  recorded the same way (the paid share is always stored in `occurrence_amounts`). The
+  "Complete without link" option is kept only for that single-installment case.
+- **Overpayment:** when the payment exceeds the selected planned total, the picker offers
+  **close** (the extra is added to the last installment's paid amount) or **advance** (the
+  extra is applied to open installments, pre-picked in date order from `plan.pool` and
+  editable). An advance that only partly covers an installment falls into the shortfall rule.
+- **Short payments:** when the selected installments' planned total exceeds the payment,
+  the picker asks whether to **close fully** (the installments settle at the amount paid,
+  and the table shows planned vs paid) or to **keep the balance open** as a one-off item.
+  The balance goes into `expensePlanItems` (`carried_from` points at the template). It is
+  dated by the user, defaulting to the next scheduled installment, and must equal planned
+  minus paid, which the server checks before saving anything.
+- **Documents follow the link:** when a bill is linked to a plan item or installment and
+  the bill has no documents, the plan's document references (same R2 keys) are copied onto
+  the bill (`copyPlanDocsToBill`). Bills that already have documents are not changed. A
+  one-off plan item records its bill via `linkExpensePlanItemDoc`.
+- **Shared files are not deleted while referenced:** removing a document from a bill or plan
+  (or deleting either) only deletes the R2 object when no other bill or plan still references
+  that key (`unreferencedKeys`).
+- **Unlinking:** `unlinkExpensePlanOccurrences` (`.../recurring/:id/unlink`, body
+  `{ plan_dates: [...] }`, `plan_date` still accepted) removes a ledger payment from every
+  installment it paid. Those installments are **reopened** (removed from `completed_dates`) and
+  their link and paid override are dropped, so they show Open with no paid amount. Reopening
+  a single period also drops that period's override.
+- **Selection in the detail panel:** every installment row has a checkbox. The row you opened
+  is pre-checked. The action buttons follow the selection: **Mark complete** acts on checked
+  open rows, and **Unlink payment** acts on checked linked rows.
+- **Planned vs paid:** the installment table shows `Planned` (period schedule or template
+  amount, ignoring overrides) and `Paid` (the allocated share, or planned for a legacy close
+  with no override). The group block shows the ledger payment total the split came from.
 
 ---
 
@@ -580,9 +681,42 @@ OUT txn). Bucket/deposit links must never overwrite `voucher.amount` — many
 bills share one funding txn, so mirroring silently rewrites every bill to the
 bucket amount (this corrupted an Aug-29 batch to ₹10,000 each).
 
+
 ---
 
-## 18. When to add a new pattern here
+## 18. Bank statement posting is idempotent by line id
+
+**What.** Posting a bank statement line to the ledger uses the deterministic
+ledger transaction id `bankline_{lineId}` and the server refuses to create a
+new transaction unless the embedded bank line is still `UNMATCHED`. Repeating
+the same post therefore updates/returns the same ledger transaction instead of
+adding another ledger row.
+
+**Why.** Bank reconciliation posting is asynchronous and the work table can be
+re-rendered while the server mutation / pack refresh is still running. Without
+a stable id, double clicks, bulk-post re-entry, stale rows, or retries after a
+partial failure could create multiple ledger entries for one statement line.
+
+**Where.**
+- `apps/new/api/finance-mongo-mutations.js` — `bankLineTransactionId`,
+  `createTxnFromBankLine`, `createTxnsFromBankLines`,
+  `createLedgerFromBankLineAuto`.
+- `apps/new/src/financeNew/bankReconciliation.js` — transient
+  `postingBankLineIds` set disables rows during posting, excludes them from
+  re-rendered work/match lists while in flight, dedupes bulk rows, and marks
+  successful rows `MATCHED` locally before rendering.
+
+**Rule.** Never create a ledger transaction from a bank statement line with a
+random id. Keep the one-line → one-ledger-transaction invariant keyed by the
+statement line id. UI disabling is only a convenience; the server-side line
+status check plus deterministic transaction id is the duplicate guard.
+
+**Existing data.** This invariant does not clean up duplicates created before
+it was introduced; those need a separate data cleanup/reconciliation pass.
+
+---
+
+## 19. When to add a new pattern here
 
 Before merging a PR that introduces a non-obvious data-flow or behavioral
 convention (e.g. a new "auto-derive on null" field, a new cross-app sync

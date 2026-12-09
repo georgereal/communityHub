@@ -280,41 +280,82 @@ const expandYear = (y) => {
   return 2000 + y;
 };
 
-const parseDate = (val) => {
+const calendarDateISO = (year, month, day) => {
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+};
+
+const parseDateDetailed = (val, preferredOrder = 'ddmm') => {
+  const empty = { iso: null, rawText: '', parseType: 'missing', ambiguous: false, order: null };
   const v = unwrapExcelValue(val);
-  if (v == null || v === '') return null;
-  if (v instanceof Date) return isoDateLocal(v);
+  if (v == null || v === '') return empty;
+  if (v instanceof Date) {
+    const iso = isoDateLocal(v);
+    return { iso, rawText: iso || '', parseType: 'excel-date', ambiguous: false, order: null };
+  }
   if (typeof v === 'number' && Number.isFinite(v)) {
     // Excel serial date (days since 1899-12-30)
     if (v > 20000 && v < 80000) {
       const utc = Date.UTC(1899, 11, 30) + Math.round(v * 86400000);
-      return new Date(utc).toISOString().slice(0, 10);
+      return {
+        iso: new Date(utc).toISOString().slice(0, 10),
+        rawText: String(v),
+        parseType: 'excel-serial',
+        ambiguous: false,
+        order: null,
+      };
     }
-    return null;
+    return { ...empty, rawText: String(v), parseType: 'invalid' };
   }
   const s = String(v).trim();
-  if (!s || s === '-' || s === '–' || s === '—') return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (!s || s === '-' || s === '–' || s === '—') return { ...empty, rawText: s };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map((x) => parseInt(x, 10));
+    const iso = calendarDateISO(y, m, d);
+    return { iso, rawText: s, parseType: iso ? 'iso' : 'invalid', ambiguous: false, order: null };
+  }
   // Prefer explicit numeric dates before Date() — "25/07/26" is invalid / wrong under US parse.
   const parts = s.split(/[\/\-.]/).map((x) => x.trim());
   if (parts.length === 3 && parts.every((p) => /^\d{1,4}$/.test(p))) {
     const [a, b, c] = parts.map((x) => parseInt(x, 10));
     // YYYY-MM-DD or YYYY/MM/DD
-    if (a > 1000 && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
-      return `${a}-${String(b).padStart(2, '0')}-${String(c).padStart(2, '0')}`;
+    if (a > 1000) {
+      const iso = calendarDateISO(a, b, c);
+      if (iso) return { iso, rawText: s, parseType: 'iso', ambiguous: false, order: 'ymd' };
     }
     // DD/MM/YYYY or DD/MM/YY (Indian bank / cash books)
     const year = expandYear(c);
-    if (year && a >= 1 && a <= 31 && b >= 1 && b <= 12) {
-      return `${year}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
+    const ddmmValid = year && a >= 1 && a <= 31 && b >= 1 && b <= 12 && calendarDateISO(year, b, a);
+    const mmddValid = year && b >= 1 && b <= 31 && a >= 1 && a <= 12 && calendarDateISO(year, a, b);
+    let order = null;
+    if (preferredOrder === 'mmdd') order = mmddValid ? 'mmdd' : (ddmmValid ? 'ddmm' : null);
+    else order = ddmmValid ? 'ddmm' : (mmddValid ? 'mmdd' : null);
+    if (order) {
+      const day = order === 'ddmm' ? a : b;
+      const month = order === 'ddmm' ? b : a;
+      const iso = calendarDateISO(year, month, day);
+      if (iso) {
+        return {
+          iso,
+          rawText: s,
+          parseType: 'numeric-text',
+          ambiguous: !!(ddmmValid && mmddValid),
+          order,
+        };
+      }
     }
+    return { ...empty, rawText: s, parseType: 'invalid' };
   }
   // Named months e.g. "1 Aug 2026"
   if (/[a-z]/i.test(s)) {
     const d = new Date(s);
-    if (!Number.isNaN(d.getTime())) return isoDateLocal(d);
+    if (!Number.isNaN(d.getTime())) {
+      return { iso: isoDateLocal(d), rawText: s, parseType: 'named', ambiguous: false, order: null };
+    }
   }
-  return null;
+  return { ...empty, rawText: s, parseType: 'invalid' };
 };
 
 const parseAmount = (val) => {
@@ -1994,7 +2035,10 @@ const parseSheetDocuments = (ws, defaultKind) => {
     const amount = parseAmount(cellRaw(row, amountCol));
     if (amount <= 0.001) return;
 
-    let doc_date = dateCol ? parseDate(cellRaw(row, dateCol)) : null;
+    const parsedDate = dateCol
+      ? parseDateDetailed(cellRaw(row, dateCol))
+      : { iso: null, rawText: '', parseType: 'missing', ambiguous: false, order: null };
+    let doc_date = parsedDate.iso;
     if (!doc_date) {
       doc_date = fallbackDate;
       undated += 1;
@@ -2025,6 +2069,17 @@ const parseSheetDocuments = (ws, defaultKind) => {
       notes: paymentNote,
       cheque_no: cheque,
       payment_mode: cheque ? 'BANK' : 'CASH',
+      include: true,
+      sheet_name: ws.name,
+      sheet_row: rowNumber,
+      date_raw: parsedDate.rawText || '',
+      date_parse_type: parsedDate.parseType,
+      date_ambiguous: parsedDate.ambiguous,
+      date_order: parsedDate.order,
+      date_missing: !parsedDate.iso,
+      date_edited: false,
+      review_payment_mode: cheque ? 'cheque' : 'cash',
+      review_payment_ref: cheque || '',
     });
   });
 
@@ -2139,6 +2194,596 @@ export async function downloadFinanceDocumentsTemplate() {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+let importReview = null;
+
+const isValidISODate = (value) => {
+  const s = String(value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map((x) => parseInt(x, 10));
+  return calendarDateISO(y, m, d) === s;
+};
+
+const swapISODayMonth = (value) => {
+  if (!isValidISODate(value)) return null;
+  const [y, m, d] = String(value).split('-').map((x) => parseInt(x, 10));
+  if (d < 1 || d > 12) return null;
+  return calendarDateISO(y, d, m);
+};
+
+const IMPORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** User-facing import date format: unambiguous dd-mmm-yy (05-Nov-26). */
+const importDisplayDate = (value) => {
+  if (!isValidISODate(value)) return '';
+  const [y, m, d] = String(value).split('-').map((x) => parseInt(x, 10));
+  return `${String(d).padStart(2, '0')}-${IMPORT_MONTHS[m - 1]}-${String(y).slice(-2)}`;
+};
+
+/** Parse the editable date text. Prefer explicit month names; numeric dates use the active slash-date order. */
+const parseImportDateInput = (value, preferredOrder = 'ddmm') => {
+  const s = String(value || '').trim();
+  if (!s) return null;
+  const monthMatch = s.match(/^(\d{1,2})\s*[-/\s]\s*([A-Za-z]{3,9})\s*[-/\s]?\s*(\d{2,4})$/);
+  if (monthMatch) {
+    const day = parseInt(monthMatch[1], 10);
+    const monthKey = monthMatch[2].slice(0, 3).toLowerCase();
+    const month = IMPORT_MONTHS.findIndex((name) => name.toLowerCase() === monthKey) + 1;
+    const yearPart = parseInt(monthMatch[3], 10);
+    const year = yearPart < 100 ? expandYear(yearPart) : yearPart;
+    if (month) return calendarDateISO(year, month, day);
+  }
+  return parseDateDetailed(s, preferredOrder).iso;
+};
+
+const importPaymentNotes = (mode, ref) => {
+  const cleanRef = String(ref || '').trim();
+  if (mode === 'unpaid') return 'Payment: Unpaid';
+  if (mode === 'cheque') return `Cheque: ${cleanRef}`;
+  if (mode === 'online') return cleanRef ? `Online: ${cleanRef}` : 'Payment: Online';
+  return 'Payment: Cash';
+};
+
+const importRowErrors = (row) => {
+  if (!row?.include) return [];
+  const errors = [];
+  if (!isValidISODate(row.doc_date)) errors.push({ field: 'doc_date', label: 'date' });
+  const amount = typeof row.amount === 'number' ? row.amount : parseAmount(row.amount);
+  if (!(amount > 0)) errors.push({ field: 'amount', label: 'amount' });
+  const mode = row.review_payment_mode || 'cash';
+  if ((mode === 'cheque' || mode === 'online') && !String(row.review_payment_ref || '').trim()) {
+    errors.push({ field: 'review_payment_ref', label: 'payment reference' });
+  }
+  return errors;
+};
+
+const importReviewValidation = () => {
+  const rows = importReview?.rows || [];
+  return rows
+    .map((row, idx) => ({ row, idx, errors: importRowErrors(row) }))
+    .filter((x) => x.errors.length);
+};
+
+const mergeImportOptions = (base, extra) => {
+  const out = [...base];
+  const seen = new Set(base.map((x) => String(x).trim().toLowerCase()));
+  (extra || []).forEach((value) => {
+    const clean = String(value || '').trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  });
+  return out.sort((a, b) => a.localeCompare(b));
+};
+
+const importCategoryOptions = (row) => {
+  const isIncome = row?.kind === 'IN';
+  const custom = importReview?.customCategories?.[isIncome ? 'IN' : 'OUT'] || [];
+  return mergeImportOptions(buildCategoryOptions(isIncome), custom);
+};
+
+const importSubCategoryKey = (cat) => String(normalizeCategoryKey(cat) || cat || '').trim().toLowerCase();
+
+/** Resolve typed category text exactly like the ledger/bills row editors. */
+const resolvedImportCategory = (row) => {
+  const raw = String(row?.cat || '').trim();
+  if (!raw) return '';
+  const matched = isExactListMatch(raw, importCategoryOptions(row));
+  return normalizeCategoryKey(matched || raw) || matched || raw;
+};
+
+const importSubCategoryOptions = (row) => {
+  const cat = resolvedImportCategory(row);
+  const custom = importReview?.customSubcategories?.[importSubCategoryKey(cat)] || [];
+  return mergeImportOptions(buildSubCategoryOptions(cat), custom);
+};
+
+const addImportCustomOption = (list, value) => {
+  const clean = String(value || '').trim();
+  if (!clean) return;
+  if (!list.some((x) => String(x).trim().toLowerCase() === clean.toLowerCase())) list.push(clean);
+};
+
+const rememberImportCustomCategory = (row, value) => {
+  if (!importReview || !row) return;
+  const key = row.kind === 'IN' ? 'IN' : 'OUT';
+  addImportCustomOption(importReview.customCategories[key], value);
+};
+
+const rememberImportCustomSubcategory = (row, value) => {
+  if (!importReview || !row?.cat) return;
+  const key = importSubCategoryKey(resolvedImportCategory(row));
+  if (!key) return;
+  if (!importReview.customSubcategories[key]) importReview.customSubcategories[key] = [];
+  addImportCustomOption(importReview.customSubcategories[key], value);
+};
+
+/** Persist custom classifications only after the staged rows have imported successfully. */
+const registerImportReviewCustomizations = () => {
+  (importReview?.rows || []).filter((row) => row.include).forEach((row) => {
+    const isIncome = row.kind === 'IN';
+    const cat = String(row.cat || '').trim();
+    const sub = String(row.sub_category || '').trim();
+    if (cat && !isExactListMatch(cat, buildCategoryOptions(isIncome))) {
+      registerCustomCategory(cat, isIncome);
+    }
+    if (!isIncome && cat && sub && !isExactListMatch(sub, buildSubCategoryOptions(cat))) {
+      registerCustomSubCategory(cat, sub);
+    }
+  });
+};
+
+const setImportClassifyState = (input, value, options) => {
+  const clean = String(value || '').trim();
+  if (!clean) setClassifyInputState(input, '');
+  else setClassifyInputState(input, isExactListMatch(clean, options) ? 'known' : 'custom');
+};
+
+const syncImportSubcatAvailability = (tr, row) => {
+  const subInput = tr?.querySelector('[data-import-field="sub_category"]');
+  if (!subInput) return;
+  const isIncome = row?.kind === 'IN';
+  const hasCategory = !!String(row?.cat || '').trim();
+  subInput.disabled = isIncome || !hasCategory;
+  subInput.placeholder = isIncome ? 'Not used for income' : (hasCategory ? 'Sub-category' : 'Select category first');
+};
+
+const importCategoryCompareKey = (value) => String(normalizeCategoryKey(value) || value || '').trim().toLowerCase();
+
+const wireImportClassifyComboboxes = () => {
+  const body = document.getElementById('fn-fdoc-import-body');
+  if (!body || !importReview) return;
+  body.querySelectorAll('tr[data-import-row]').forEach((tr) => {
+    const idx = parseInt(tr.dataset.importRow || '-1', 10);
+    const row = importReview.rows[idx];
+    if (!row) return;
+
+    const catWrap = tr.querySelector('.fdoc-import-classify--cat');
+    const catInput = catWrap?.querySelector('input');
+    const subWrap = tr.querySelector('.fdoc-import-classify--sub');
+    const subInput = subWrap?.querySelector('input');
+    if (!catWrap || !catInput || !subWrap || !subInput) return;
+
+    const refreshRowState = () => {
+      syncImportSubcatAvailability(tr, row);
+      syncImportRowValidity(tr, row);
+      updateImportReviewMeta();
+    };
+    const clearSubCategory = () => {
+      row.sub_category = '';
+      subInput.value = '';
+      setClassifyInputState(subInput, '');
+    };
+    const syncCatFromInput = () => {
+      row.cat = catInput.value;
+      if (!String(row.cat || '').trim()) clearSubCategory();
+      importReview.notice = '';
+      refreshRowState();
+    };
+    const syncSubFromInput = () => {
+      row.sub_category = subInput.value;
+      importReview.notice = '';
+      refreshRowState();
+    };
+
+    wireClassifyCombobox(catWrap, {
+      getOptions: () => importCategoryOptions(row),
+      onCustomSelect: (value) => {
+        rememberImportCustomCategory(row, value);
+        registerCustomCategory(value, row.kind === 'IN');
+      },
+      onKnownSelect: (value) => {
+        const changed = importCategoryCompareKey(row.cat) !== importCategoryCompareKey(value);
+        row.cat = value;
+        if (changed) clearSubCategory();
+        importReview.notice = '';
+        refreshRowState();
+      },
+      onStateChange: syncCatFromInput,
+    });
+    wireClassifyCombobox(subWrap, {
+      getOptions: () => importSubCategoryOptions(row),
+      onCustomSelect: (value) => {
+        const cat = resolvedImportCategory(row);
+        rememberImportCustomSubcategory(row, value);
+        if (cat) registerCustomSubCategory(cat, value);
+      },
+      onKnownSelect: (value) => {
+        row.sub_category = value;
+        importReview.notice = '';
+        refreshRowState();
+      },
+      onStateChange: syncSubFromInput,
+    });
+
+    setImportClassifyState(catInput, row.cat, importCategoryOptions(row));
+    setImportClassifyState(subInput, row.sub_category, importSubCategoryOptions(row));
+    syncImportSubcatAvailability(tr, row);
+  });
+};
+
+const importDateFlag = (row) => {
+  if (row.date_edited) return '';
+  if (row.date_parse_type === 'invalid') return '<span class="fdoc-import-flag">date not read — set to today</span>';
+  if (row.date_missing) return '<span class="fdoc-import-flag">blank — set to today</span>';
+  if (row.date_ambiguous) {
+    const orderLabel = row.date_order === 'mmdd' ? 'MM/DD' : 'DD/MM';
+    return `<span class="fdoc-import-flag">day/month ambiguous — using ${orderLabel}</span>`;
+  }
+  return '';
+};
+
+const renderImportReviewRows = () => {
+  const body = document.getElementById('fn-fdoc-import-body');
+  if (!body || !importReview) return;
+  body.innerHTML = importReview.rows.map((row, idx) => {
+    const rowNo = idx + 1;
+    const amount = row.amount == null ? '' : String(row.amount);
+    const mode = row.review_payment_mode || 'cash';
+    const refDisabled = mode === 'cash' || mode === 'unpaid';
+    const warn = !row.date_edited && (row.date_missing || row.date_ambiguous || row.date_parse_type === 'invalid');
+    const invalid = importRowErrors(row).length > 0;
+    const canSwap = !!swapISODayMonth(row.doc_date);
+    const rawDate = row.date_raw ? row.date_raw : 'blank';
+    const source = row.sheet_name ? `${row.sheet_name} · row ${row.sheet_row || '—'}` : `row ${row.sheet_row || rowNo}`;
+    const dateText = isValidISODate(row.doc_date) ? importDisplayDate(row.doc_date) : (row.date_input || '');
+    const swapTitle = canSwap ? 'Swap day and month' : 'Cannot swap: day is above 12';
+    return `<tr data-import-row="${idx}" class="${row.include ? '' : 'fdoc-import-row--excluded'}${warn ? ' fdoc-import-row--warn' : ''}${invalid ? ' fdoc-import-row--invalid' : ''}">
+      <td class="fdoc-import-check" title="${esc(source)}"><input type="checkbox" data-import-field="include" ${row.include ? 'checked' : ''} aria-label="Import row ${rowNo}" /><span class="fdoc-import-row-no">${rowNo}</span></td>
+      <td class="fdoc-import-date">
+        <div class="fdoc-import-date-edit">
+          <input type="text" class="expense-combobox fdoc-import-date-input" data-import-field="doc_date" value="${esc(dateText)}" placeholder="dd-mmm-yy" autocomplete="off" spellcheck="false" title="Original Excel date: ${esc(rawDate)}" aria-label="Date row ${rowNo}" />
+          <button type="button" class="btn btn-outline btn--small btn--icon fdoc-import-swap" data-import-swap="${idx}" ${canSwap ? '' : 'disabled'} title="${swapTitle}" aria-label="Swap day and month on row ${rowNo}"><i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i></button>
+        </div>
+        ${importDateFlag(row)}
+      </td>
+      <td>
+        <select class="expense-combobox" data-import-field="kind" aria-label="Type row ${rowNo}">
+          <option value="OUT" ${row.kind === 'OUT' ? 'selected' : ''}>Expense</option>
+          <option value="IN" ${row.kind === 'IN' ? 'selected' : ''}>Income</option>
+        </select>
+      </td>
+      <td><input type="text" class="expense-combobox" data-import-field="vendor_name" value="${esc(row.vendor_name || '')}" aria-label="Vendor row ${rowNo}" /></td>
+      <td><input type="text" class="expense-combobox fdoc-import-desc" data-import-field="description" value="${esc(row.description || '')}" aria-label="Description row ${rowNo}" /></td>
+      <td class="fdoc-import-cat-cell">
+        <div class="bank-recon-classify-combobox fdoc-import-classify fdoc-import-classify--cat">
+          <input type="text" class="bank-recon-cell-input" data-import-field="cat" value="${esc(row.cat || '')}" placeholder="Category…" autocomplete="off" aria-label="Category row ${rowNo}" />
+          <ul class="bank-recon-classify-combobox__menu" role="listbox" hidden></ul>
+        </div>
+      </td>
+      <td class="fdoc-import-subcat-cell">
+        <div class="bank-recon-classify-combobox fdoc-import-classify fdoc-import-classify--sub">
+          <input type="text" class="bank-recon-cell-input" data-import-field="sub_category" value="${esc(row.sub_category || '')}" placeholder="Sub-category" autocomplete="off" aria-label="Sub-category row ${rowNo}" />
+          <ul class="bank-recon-classify-combobox__menu" role="listbox" hidden></ul>
+        </div>
+      </td>
+      <td><input type="number" class="expense-combobox fdoc-import-amount" data-import-field="amount" value="${esc(amount)}" min="0" step="0.01" aria-label="Amount row ${rowNo}" /></td>
+      <td>
+        <select class="expense-combobox" data-import-field="review_payment_mode" aria-label="Payment row ${rowNo}">
+          <option value="cash" ${mode === 'cash' ? 'selected' : ''}>Cash</option>
+          <option value="cheque" ${mode === 'cheque' ? 'selected' : ''}>Cheque</option>
+          <option value="online" ${mode === 'online' ? 'selected' : ''}>Online / UPI</option>
+          <option value="unpaid" ${mode === 'unpaid' ? 'selected' : ''}>Unpaid</option>
+        </select>
+      </td>
+      <td><input type="text" class="expense-combobox" data-import-field="review_payment_ref" value="${esc(row.review_payment_ref || '')}" ${refDisabled ? 'disabled' : ''} aria-label="Cheque or UTR row ${rowNo}" /></td>
+    </tr>`;
+  }).join('');
+  wireImportClassifyComboboxes();
+};
+
+const syncImportRowValidity = (tr, row) => {
+  if (!tr || !row) return;
+  const errors = importRowErrors(row);
+  const fields = new Set(errors.map((x) => x.field));
+  tr.classList.toggle('fdoc-import-row--excluded', !row.include);
+  tr.classList.toggle('fdoc-import-row--invalid', errors.length > 0);
+  tr.classList.toggle('fdoc-import-row--warn', !row.date_edited && (row.date_missing || row.date_ambiguous || row.date_parse_type === 'invalid'));
+  if (row.date_edited) tr.querySelector('.fdoc-import-flag')?.remove();
+  const swapBtn = tr.querySelector('[data-import-swap]');
+  if (swapBtn) {
+    const canSwap = !!swapISODayMonth(row.doc_date);
+    swapBtn.disabled = !canSwap;
+    swapBtn.title = canSwap ? 'Swap day and month' : 'Cannot swap: day is above 12';
+  }
+  tr.querySelectorAll('[data-import-field]').forEach((input) => {
+    input.classList.toggle('fdoc-import-input--invalid', fields.has(input.dataset.importField));
+  });
+};
+
+const updateImportReviewMeta = () => {
+  if (!importReview) return;
+  const rows = importReview.rows || [];
+  const included = rows.filter((row) => row.include).length;
+  const ambiguous = rows.filter((row) => row.include && !row.date_edited && row.date_ambiguous).length;
+  const missing = rows.filter((row) => row.include && !row.date_edited && row.date_missing).length;
+  const invalidRows = importReviewValidation();
+  const selectAll = document.getElementById('fn-fdoc-import-select-all');
+  if (selectAll) {
+    selectAll.checked = rows.length > 0 && included === rows.length;
+    selectAll.indeterminate = included > 0 && included < rows.length;
+  }
+  const meta = document.getElementById('fn-fdoc-import-meta');
+  if (meta) {
+    const sheets = importReview.sheetStats?.length ? ` · ${importReview.sheetStats.join(', ')}` : '';
+    meta.textContent = `${rows.length} row(s) from ${importReview.fileName || 'Excel'}${sheets}`;
+  }
+  const validation = document.getElementById('fn-fdoc-import-validation');
+  if (validation) {
+    if (invalidRows.length) {
+      const preview = invalidRows.slice(0, 4).map((x) => `#${x.idx + 1} ${x.errors.map((err) => err.label).join(', ')}`).join(' · ');
+      validation.textContent = `Fix ${invalidRows.length} row(s): ${preview}${invalidRows.length > 4 ? '…' : ''}`;
+      validation.classList.add('fdoc-import-validation--error');
+    } else if (!included) {
+      validation.textContent = 'Select at least one row to import.';
+      validation.classList.add('fdoc-import-validation--error');
+    } else {
+      const warnings = [
+        ambiguous ? `${ambiguous} ambiguous date${ambiguous === 1 ? '' : 's'}` : '',
+        missing ? `${missing} missing/unread date${missing === 1 ? '' : 's'}` : '',
+      ].filter(Boolean).join(' · ');
+      const base = importReview.notice || `${included} row(s) ready to import.`;
+      validation.textContent = `${base}${warnings ? ` Review: ${warnings}.` : ''}`;
+      validation.classList.remove('fdoc-import-validation--error');
+    }
+  }
+  const submit = document.getElementById('fn-fdoc-import-submit');
+  if (submit && !importReview.importing) submit.disabled = !included || invalidRows.length > 0;
+};
+
+const renderImportReviewModal = () => {
+  renderImportReviewRows();
+  updateImportReviewMeta();
+};
+
+const openImportReviewModal = ({ rows, fileName, sheetStats = [], undated = 0 }) => {
+  const modal = document.getElementById('fn-fdoc-import-modal');
+  if (!modal) return false;
+  importReview = {
+    rows: rows.map((row) => ({ ...row })),
+    fileName,
+    sheetStats,
+    undated,
+    importing: false,
+    notice: '',
+    dateOrder: 'ddmm',
+    customCategories: { IN: [], OUT: [] },
+    customSubcategories: {},
+  };
+  const orderEl = document.getElementById('fn-fdoc-import-date-order');
+  if (orderEl) orderEl.value = 'ddmm';
+  renderImportReviewModal();
+  modal.hidden = false;
+  modal.querySelector('.fdoc-import-table-wrap')?.focus();
+  return true;
+};
+
+const closeImportReviewModal = ({ force = false } = {}) => {
+  if (importReview?.importing && !force) return;
+  const modal = document.getElementById('fn-fdoc-import-modal');
+  if (modal) modal.hidden = true;
+  importReview = null;
+};
+
+const updateImportRowFromInput = (input) => {
+  const field = input?.dataset?.importField;
+  const tr = input?.closest?.('tr[data-import-row]');
+  if (!field || !tr || !importReview) return;
+  const idx = parseInt(tr.dataset.importRow || '-1', 10);
+  const row = importReview.rows[idx];
+  if (!row) return;
+  if (field === 'include') row.include = !!input.checked;
+  else if (field === 'doc_date') {
+    row.date_input = input.value;
+    row.doc_date = parseImportDateInput(input.value, importReview.dateOrder || row.date_order || 'ddmm') || '';
+    row.date_edited = true;
+    row.date_ambiguous = false;
+  } else row[field] = input.value;
+  if (field === 'review_payment_mode') {
+    const refInput = tr.querySelector('[data-import-field="review_payment_ref"]');
+    if (refInput) refInput.disabled = input.value === 'cash' || input.value === 'unpaid';
+  }
+  if (field === 'cat') {
+    if (!String(input.value || '').trim()) {
+      row.sub_category = '';
+      const subInput = tr.querySelector('[data-import-field="sub_category"]');
+      if (subInput) {
+        subInput.value = '';
+        setClassifyInputState(subInput, '');
+      }
+    }
+    syncImportSubcatAvailability(tr, row);
+  }
+  if (field === 'kind') {
+    const catInput = tr.querySelector('[data-import-field="cat"]');
+    setImportClassifyState(catInput, row.cat, importCategoryOptions(row));
+    if (row.kind === 'IN') {
+      row.sub_category = '';
+      const subInput = tr.querySelector('[data-import-field="sub_category"]');
+      if (subInput) {
+        subInput.value = '';
+        setClassifyInputState(subInput, '');
+      }
+    }
+    syncImportSubcatAvailability(tr, row);
+  }
+  importReview.notice = '';
+  syncImportRowValidity(tr, row);
+  updateImportReviewMeta();
+};
+
+const swapImportRowDate = (idx) => {
+  const row = importReview?.rows?.[idx];
+  if (!row) return;
+  const swapped = swapISODayMonth(row.doc_date);
+  if (!swapped) return;
+  row.doc_date = swapped;
+  row.date_input = '';
+  row.date_edited = true;
+  row.date_ambiguous = false;
+  importReview.notice = `Row ${idx + 1}: date changed to ${importDisplayDate(swapped)}.`;
+  renderImportReviewModal();
+};
+
+const applyImportDateOrder = (order) => {
+  if (!importReview) return;
+  importReview.dateOrder = order === 'mmdd' ? 'mmdd' : 'ddmm';
+  let changed = 0;
+  let skipped = 0;
+  importReview.rows.forEach((row) => {
+    if (row.date_parse_type !== 'numeric-text' || !row.date_raw) return;
+    if (row.date_edited) {
+      skipped += 1;
+      return;
+    }
+    const parsed = parseDateDetailed(row.date_raw, order);
+    if (!parsed.iso) return;
+    if (parsed.iso !== row.doc_date) changed += 1;
+    row.doc_date = parsed.iso;
+    row.date_input = '';
+    row.date_ambiguous = parsed.ambiguous;
+    row.date_order = parsed.order;
+  });
+  const label = order === 'mmdd' ? 'MM/DD' : 'DD/MM';
+  importReview.notice = `Applied ${label} to text dates${changed ? ` (${changed} changed)` : ''}${skipped ? `; ${skipped} manually edited date(s) left unchanged` : ''}.`;
+  renderImportReviewModal();
+};
+
+const swapAllImportDates = () => {
+  if (!importReview) return;
+  let changed = 0;
+  importReview.rows.forEach((row) => {
+    const swapped = swapISODayMonth(row.doc_date);
+    if (!swapped) return;
+    row.doc_date = swapped;
+    row.date_input = '';
+    row.date_edited = true;
+    row.date_ambiguous = false;
+    changed += 1;
+  });
+  importReview.notice = changed
+    ? `Swapped day/month on ${changed} row(s). Review the dates before importing.`
+    : 'No dates can be swapped (day must be 12 or lower).';
+  renderImportReviewModal();
+};
+
+const payloadRowsForImport = () => (importReview?.rows || [])
+  .filter((row) => row.include)
+  .map((row) => {
+    const kind = row.kind === 'IN' ? 'IN' : 'OUT';
+    const mode = row.review_payment_mode || 'cash';
+    const ref = String(row.review_payment_ref || '').trim();
+    const amount = round2(typeof row.amount === 'number' ? row.amount : parseAmount(row.amount));
+    return {
+      kind,
+      doc_date: row.doc_date,
+      amount,
+      cat: resolveCat(row.cat, kind),
+      vendor_name: String(row.vendor_name || '').trim() || null,
+      description: String(row.description || '').trim() || null,
+      sub_category: kind === 'IN' ? null : (String(row.sub_category || '').trim() || null),
+      notes: importPaymentNotes(mode, ref),
+      cheque_no: mode === 'cheque' ? ref : null,
+      payment_mode: mode === 'cash' ? 'CASH' : (mode === 'unpaid' ? 'UNPAID' : 'BANK'),
+      status: mode === 'unpaid' ? 'unpaid' : 'paid',
+    };
+  });
+
+const submitImportReview = async () => {
+  if (!importReview || importReview.importing) return;
+  if (importReviewValidation().length) {
+    updateImportReviewMeta();
+    return;
+  }
+  const rows = payloadRowsForImport();
+  if (!rows.length) {
+    updateImportReviewMeta();
+    return;
+  }
+  const submit = document.getElementById('fn-fdoc-import-submit');
+  importReview.importing = true;
+  try {
+    await withButtonBusy(submit, 'Importing…', async () => {
+      const result = await postFnMutation('importFinanceDocuments', {
+        rows,
+        source_file: importReview?.fileName || null,
+      });
+      registerImportReviewCustomizations();
+      (result.documents || []).forEach(applyDocLocally);
+      closeImportReviewModal({ force: true });
+      renderFinanceDocumentsPage();
+      alert(`Imported ${result.count || rows.length} bill(s)/receipt(s).`);
+    });
+  } catch (err) {
+    alert(err?.message || 'Import failed.');
+  } finally {
+    if (importReview) importReview.importing = false;
+    updateImportReviewMeta();
+  }
+};
+
+const wireImportReviewModal = () => {
+  const modal = document.getElementById('fn-fdoc-import-modal');
+  if (!modal || modal.dataset.importWired === '1') return;
+  modal.dataset.importWired = '1';
+  modal.addEventListener('click', (e) => {
+    if (e.target.closest('[data-fdoc-import-close]')) {
+      closeImportReviewModal();
+      return;
+    }
+    const swapBtn = e.target.closest('[data-import-swap]');
+    if (swapBtn) swapImportRowDate(parseInt(swapBtn.dataset.importSwap || '-1', 10));
+  });
+  modal.addEventListener('input', (e) => {
+    if (e.target?.dataset?.importField) updateImportRowFromInput(e.target);
+  });
+  modal.addEventListener('change', (e) => {
+    if (e.target?.dataset?.importField) updateImportRowFromInput(e.target);
+  });
+  modal.addEventListener('focusout', (e) => {
+    if (e.target?.dataset?.importField !== 'doc_date' || !importReview) return;
+    const tr = e.target.closest('tr[data-import-row]');
+    const row = importReview.rows[parseInt(tr?.dataset.importRow || '-1', 10)];
+    if (row && isValidISODate(row.doc_date)) e.target.value = importDisplayDate(row.doc_date);
+  });
+  modal.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeImportReviewModal();
+  });
+  document.getElementById('fn-fdoc-import-date-order')?.addEventListener('change', (e) => {
+    applyImportDateOrder(e.target.value === 'mmdd' ? 'mmdd' : 'ddmm');
+  });
+  document.getElementById('fn-fdoc-import-select-all')?.addEventListener('change', (e) => {
+    if (!importReview) return;
+    importReview.rows.forEach((row) => { row.include = !!e.target.checked; });
+    importReview.notice = '';
+    renderImportReviewModal();
+  });
+  document.getElementById('fn-fdoc-import-swap-all')?.addEventListener('click', swapAllImportDates);
+  document.getElementById('fn-fdoc-import-submit')?.addEventListener('click', () => {
+    void submitImportReview();
+  });
+};
 
 const paymentInfo = (doc) => {
   const notes = String(doc?.notes || '').trim();
@@ -2780,21 +3425,6 @@ const openLinkedLedgerTxn = async (txnId) => {
   if (typeof window.viewLedgerTxn === 'function') window.viewLedgerTxn(txn);
 };
 
-const renderFdocAttachmentIcons = (doc) => {
-  const atts = Array.isArray(doc.attachment_urls) ? doc.attachment_urls : [];
-  const addChip = `<button type="button" class="fdoc-att-chip fdoc-att-chip--add" data-cap="accounts.docs_manage" data-fdoc-attach="${esc(doc.id)}" title="Attach file or photo" aria-label="Attach file or photo">
-    <i class="fa-solid fa-plus" aria-hidden="true"></i>
-    <span>${atts.length ? '' : 'Add file'}</span>
-  </button>`;
-  if (!atts.length) return addChip;
-  const n = atts.length;
-  return `<button type="button" class="fdoc-att-chip" data-fdoc-preview="${esc(doc.id)}" data-preview-idx="0" title="${n} file${n === 1 ? '' : 's'} attached — click to preview" aria-label="Preview ${n} attached file${n === 1 ? '' : 's'}">
-    <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
-    <span>${n} file${n === 1 ? '' : 's'}</span>
-    <i class="fa-solid fa-eye fdoc-att-chip__view" aria-hidden="true"></i>
-  </button>${addChip}`;
-};
-
 /** Excel-style sortable/filterable header cells (per-column menus). */
 const renderFdocTableHead = () => {
   const cells = {
@@ -2831,8 +3461,8 @@ const paintFinanceDocumentsTable = () => {
 
   if (!docs.length) {
     body.innerHTML = listState.loading
-      ? `<tr><td colspan="10" class="fa-panel__hint">Loading bills &amp; receipts…</td></tr>`
-      : `<tr><td colspan="10" class="fa-panel__hint">No bills or receipts yet. Use Add bill / Add receipt, or Import Excel (Expenses + Income sheets). Attachments go to private Cloudflare R2.</td></tr>`;
+      ? `<tr><td colspan="11" class="fa-panel__hint">Loading bills &amp; receipts…</td></tr>`
+      : `<tr><td colspan="11" class="fa-panel__hint">No bills or receipts yet. Use Add bill / Add receipt, or Import Excel (Expenses + Income sheets). Attachments go to private Cloudflare R2.</td></tr>`;
     syncBulkActionButtons();
     return;
   }
@@ -2855,7 +3485,7 @@ const paintFinanceDocumentsTable = () => {
       : `<span class="fdoc-status ${statusClass}">${esc(statusText)}</span>`;
     const linkBtn = manage
       ? (status === 'linked'
-        ? `<button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.docs_manage" data-fdoc-unlink="${esc(d.id)}" title="Unlink" aria-label="Unlink"><i class="fa-solid fa-link-slash" aria-hidden="true"></i></button>`
+        ? `<button type="button" class="btn btn-outline btn--small btn--icon fdoc-link-btn--linked" data-cap="accounts.docs_manage" data-fdoc-unlink="${esc(d.id)}" title="Linked to a ledger payment — click to unlink" aria-label="Linked — unlink"><i class="fa-solid fa-link-slash" aria-hidden="true"></i></button>`
         : `<button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.docs_manage" data-fdoc-link="${esc(d.id)}" title="Link to ledger" aria-label="Link"><i class="fa-solid fa-link" aria-hidden="true"></i></button>`)
       : '';
     const linkedTxn = status === 'linked' && d.transaction_id
@@ -2870,6 +3500,10 @@ const paintFinanceDocumentsTable = () => {
         <i class="fa-solid fa-link" aria-hidden="true"></i> ${esc(chipLabel)}
       </button>`;
     }
+    const attachCount = Array.isArray(d.attachment_urls) ? d.attachment_urls.length : 0;
+    const attachCell = attachCount
+      ? `<button type="button" class="fdoc-att-count" data-fdoc-preview="${esc(d.id)}" data-preview-idx="0" title="${attachCount} file${attachCount === 1 ? '' : 's'} — click to preview" aria-label="Preview ${attachCount} attached file${attachCount === 1 ? '' : 's'}"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> ${attachCount}</button>`
+      : '';
     let cashFloatBtn = '';
     if (linkedTxn && canMarkLinkedTxnAsCashFloat(linkedTxn)) {
       const floatActive = isLinkedTxnCashFloatActive(linkedTxn);
@@ -2918,8 +3552,9 @@ const paintFinanceDocumentsTable = () => {
       <td class="cash-float-amt fdoc-cell-open">${formatMoney(d.amount)}</td>
       <td class="fdoc-status-cell">
         ${linkLabel}
-        <span class="fdoc-status-cell__meta">${linkedTxnChip}${renderFdocAttachmentIcons(d)}</span>
+        <span class="fdoc-status-cell__meta">${linkedTxnChip}</span>
       </td>
+      <td class="fdoc-attach-col">${attachCell}</td>
       <td class="fdoc-actions">
         ${linkBtn}
         ${cashFloatBtn}
@@ -2965,7 +3600,7 @@ export function renderFinanceDocumentsPage() {
     } catch (err) {
       console.warn('[fdoc] page load failed:', err?.message || err);
       if (body && !listState.items.length) {
-        body.innerHTML = `<tr><td colspan="10" class="fa-panel__hint">Could not load bills: ${esc(err?.message || 'error')}</td></tr>`;
+        body.innerHTML = `<tr><td colspan="11" class="fa-panel__hint">Could not load bills: ${esc(err?.message || 'error')}</td></tr>`;
       }
     }
   })();
@@ -3218,6 +3853,7 @@ export function initFinanceDocumentsPage() {
   const root = document.getElementById('fn-subview-finance-docs');
   if (!root) return;
   ensureLinkModalWired();
+  wireImportReviewModal();
   if (root.dataset.wired) {
     renderFinanceDocumentsPage();
     return;
@@ -3472,23 +4108,16 @@ export function initFinanceDocumentsPage() {
     const file = fileInput.files?.[0];
     fileInput.value = '';
     if (!file) return;
-    void withButtonBusy(uploadBtn, 'Importing…', async () => {
+    void withButtonBusy(uploadBtn, 'Reading…', async () => {
       try {
         const { rows, undated, sheetStats } = await parseFinanceDocumentsExcel(file);
-        const undatedNote = undated
-          ? `\n(${undated} row(s) had no date — set to today.)`
-          : '';
-        const sheetsNote = sheetStats?.length
-          ? `\n${sheetStats.join(', ')}`
-          : '';
-        if (!confirm(`Import ${rows.length} bill(s)/receipt(s)?${sheetsNote}${undatedNote}`)) return;
-        const result = await postFnMutation('importFinanceDocuments', {
+        const opened = openImportReviewModal({
           rows,
-          source_file: file.name,
+          undated,
+          sheetStats,
+          fileName: file.name,
         });
-        (result.documents || []).forEach(applyDocLocally);
-        renderFinanceDocumentsPage();
-        alert(`Imported ${result.count || rows.length} bill(s)/receipt(s).`);
+        if (!opened) throw new Error('Import review dialog is unavailable on this page.');
       } catch (err) {
         alert(err?.message || 'Import failed.');
       }

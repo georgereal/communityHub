@@ -189,6 +189,7 @@
                   <th data-fdoc-th="wallet"></th>
                   <th class="cash-float-amt" data-fdoc-th="amount"></th>
                   <th data-fdoc-th="status"></th>
+                  <th class="fdoc-attach-col" title="Attachments" aria-label="Attachments"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></th>
                   <th></th>
                 </tr>
               </thead>
@@ -198,6 +199,60 @@
           </div>
 
           <!-- Inline edit form removed: Add/Edit bill & receipt use the shared cash modal. -->
+
+          <div id="fn-fdoc-import-modal" class="fdoc-link-modal" hidden>
+            <div class="fdoc-link-modal__backdrop" data-fdoc-import-close></div>
+            <div class="fdoc-link-modal__panel fdoc-link-modal__panel--import" role="dialog" aria-modal="true" aria-labelledby="fn-fdoc-import-title">
+              <div class="fdoc-link-modal__head fdoc-import-modal__head">
+                <div>
+                  <h3 id="fn-fdoc-import-title" class="fa-panel__title" style="margin:0;">Review Excel import</h3>
+                  <p id="fn-fdoc-import-meta" class="fa-panel__hint fdoc-import-modal__meta"></p>
+                </div>
+                <button type="button" class="btn btn-outline btn--small" data-fdoc-import-close>Close</button>
+              </div>
+              <div class="fdoc-import-toolbar">
+                <label class="fdoc-import-date-order">
+                  <span>Slash-date format</span>
+                  <select id="fn-fdoc-import-date-order" class="expense-combobox">
+                    <option value="ddmm">DD/MM — day first</option>
+                    <option value="mmdd">MM/DD — month first</option>
+                  </select>
+                </label>
+                <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-import-swap-all" title="Swap day and month on every editable date">
+                  <i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i> Swap day/month on all
+                </button>
+                <span class="fdoc-import-toolbar__hint">Dates use dd-mmm-yy (05-Nov-26), so day and month are explicit. Text dates default to DD/MM; use the format selector or the swap button beside a date, then review amber rows.</span>
+              </div>
+              <div class="fdoc-import-table-wrap" tabindex="0">
+                <table class="fa-pivot-table fdoc-import-table">
+                  <thead>
+                    <tr>
+                      <th title="Include row"><input type="checkbox" id="fn-fdoc-import-select-all" checked aria-label="Select all import rows" /> Import</th>
+                      <th>Date</th>
+                      <th>Type</th>
+                      <th>Vendor</th>
+                      <th>Description / particulars</th>
+                      <th>Category</th>
+                      <th>Sub-category</th>
+                      <th class="cash-float-amt">Amount</th>
+                      <th>Payment</th>
+                      <th>Cheque / UTR</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fn-fdoc-import-body"></tbody>
+                </table>
+              </div>
+              <div class="fdoc-import-footer">
+                <p id="fn-fdoc-import-validation" class="fdoc-import-validation" role="status"></p>
+                <div class="fdoc-import-footer__actions">
+                  <button type="button" class="btn btn-outline" data-fdoc-import-close>Cancel</button>
+                  <button type="button" class="btn btn-primary" id="fn-fdoc-import-submit">
+                    <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Import selected
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
 
           <div id="fn-fdoc-link-modal" class="fdoc-link-modal" hidden>
             <div class="fdoc-link-modal__backdrop" id="fn-fdoc-link-backdrop"></div>

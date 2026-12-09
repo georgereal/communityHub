@@ -165,7 +165,7 @@ async function uploadExpensePlanFilesToR2(apartmentId, files = []) {
     return uploaded;
 }
 
-async function mergeExpensePlanAttachments(apartmentId, existingAttachments, body) {
+async function mergeExpensePlanAttachments(db, apartmentId, planId, existingAttachments, body) {
     const previous = Array.isArray(existingAttachments) ? existingAttachments : [];
     const hasKeep = Object.prototype.hasOwnProperty.call(body, 'keepAttachments')
         || Object.prototype.hasOwnProperty.call(body, 'keepAttachmentPaths');
@@ -186,19 +186,77 @@ async function mergeExpensePlanAttachments(apartmentId, existingAttachments, bod
         .map((a) => attachmentObjectKey(a))
         .filter((k) => k && isAllowedFinanceDocObjectKey(k) && !keepKeys.has(k));
     const removeKeys = [...new Set([...removeFromBody, ...removedByOmit])];
-    if (removeKeys.length && isR2Configured()) {
-        try { await r2DeleteObjects(removeKeys); } catch { /* keep save even if R2 delete fails */ }
+    const deletable = await unreferencedKeys(db, apartmentId, removeKeys, { planId });
+    if (deletable.length && isR2Configured()) {
+        try { await r2DeleteObjects(deletable); } catch { /* keep save even if R2 delete fails */ }
     }
     return [...kept, ...uploaded];
 }
 
-async function deleteExpensePlanAttachmentKeys(attachments = []) {
+/**
+ * Keys that no other bill or plan record still references. A file shared by a plan and a bill
+ * is only deleted from R2 when the last reference goes away.
+ */
+async function unreferencedKeys(db, apartmentId, keys, { voucherId = null, planId = null } = {}) {
+    const clean = [...new Set((keys || []).filter(Boolean))];
+    if (!clean.length) return [];
+    const taken = new Set();
+    const docs = await db.collection('vouchers').find({ ...apt(apartmentId), attachment_urls: { $exists: true } }).toArray();
+    for (const d of docs) {
+        if (voucherId && String(d._id) === String(voucherId)) continue;
+        for (const a of d.attachment_urls || []) taken.add(attachmentObjectKey(a));
+    }
+    const cfg = await ensureConfig(db, apartmentId);
+    for (const p of [...(cfg.expensePlanItems || []), ...(cfg.expensePlanRecurring || [])]) {
+        if (planId && String(p.id) === String(planId)) continue;
+        for (const a of p.attachment_urls || []) taken.add(attachmentObjectKey(a));
+    }
+    return clean.filter((k) => !taken.has(k));
+}
+
+async function deleteExpensePlanAttachmentKeys(db, apartmentId, attachments = [], planId = null) {
     const keys = (attachments || [])
         .map((a) => attachmentObjectKey(a))
         .filter((k) => k && isAllowedFinanceDocObjectKey(k));
-    if (keys.length && isR2Configured()) {
-        try { await r2DeleteObjects(keys); } catch { /* best-effort */ }
+    const deletable = await unreferencedKeys(db, apartmentId, keys, { planId });
+    if (deletable.length && isR2Configured()) {
+        try { await r2DeleteObjects(deletable); } catch { /* best-effort */ }
     }
+}
+
+/**
+ * Give a bill that has no documents the plan's document references (same R2 keys),
+ * so the invoice stays reachable from the bill. Bills that already have documents are left alone.
+ */
+async function copyPlanDocsToBill(db, apartmentId, docId, planRef) {
+    if (!planRef || !docId) return null;
+    const doc = await db.collection('vouchers').findOne({ _id: String(docId), ...apt(apartmentId) });
+    if (!doc || (doc.attachment_urls || []).length) return doc;
+    const cfg = await ensureConfig(db, apartmentId);
+    const plan = planRef.kind === 'oneoff'
+        ? (cfg.expensePlanItems || []).find((x) => String(x.id) === String(planRef.item_id))
+        : (cfg.expensePlanRecurring || []).find((x) => String(x.id) === String(planRef.item_id));
+    const planDocs = (plan?.attachment_urls || [])
+        .filter((a) => { const k = attachmentObjectKey(a); return k && isAllowedFinanceDocObjectKey(k); });
+    if (!planDocs.length) return doc;
+    const next = { ...doc, attachment_urls: planDocs.map((a) => (a && typeof a === 'object' ? { ...a } : a)), updated_at: nowIso() };
+    await db.collection('vouchers').replaceOne({ _id: String(docId) }, next);
+    return next;
+}
+
+/** Record the bill on a one-off plan item (plan → bill link) and copy the plan's documents onto it. */
+async function linkExpensePlanItemDoc(db, apartmentId, body) {
+    const id = body.item_id || body.id;
+    if (!id) throw Object.assign(new Error('id required.'), { status: 400 });
+    const docId = body.finance_document_id ? String(body.finance_document_id) : null;
+    const cfg = await ensureConfig(db, apartmentId);
+    const list = [...(cfg.expensePlanItems || [])];
+    const idx = list.findIndex((x) => String(x.id) === String(id));
+    if (idx < 0) throw Object.assign(new Error('Plan item not found.'), { status: 404 });
+    list[idx] = { ...list[idx], finance_document_id: docId };
+    const config = await saveConfig(db, apartmentId, { expensePlanItems: list });
+    if (docId) await copyPlanDocsToBill(db, apartmentId, docId, { kind: 'oneoff', item_id: String(id) });
+    return { ok: true, item: list[idx], config };
 }
 
 async function ensureConfig(db, apartmentId) {
@@ -667,8 +725,9 @@ async function saveFinanceDocument(db, apartmentId, userId, body) {
     const removeKeys = removeList
         .map((a) => (a && typeof a === 'object' ? a.key : attachmentObjectKey(a)))
         .filter((k) => k && isAllowedFinanceDocObjectKey(k));
-    if (removeKeys.length && isR2Configured()) {
-        try { await r2DeleteObjects(removeKeys); } catch { /* keep save even if R2 delete fails */ }
+    const deletable = await unreferencedKeys(db, apartmentId, removeKeys, { voucherId: id });
+    if (deletable.length && isR2Configured()) {
+        try { await r2DeleteObjects(deletable); } catch { /* keep save even if R2 delete fails */ }
     }
     const doc = {
         ...(existing || {}),
@@ -795,6 +854,8 @@ async function linkFinanceDocuments(db, apartmentId, body) {
         }
         // eslint-disable-next-line no-await-in-loop
         await db.collection('vouchers').replaceOne({ _id: String(id) }, next);
+        const docsRef = await findExpensePlanRef(db, apartmentId, next);
+        if (docsRef) await copyPlanDocsToBill(db, apartmentId, id, docsRef);
         // Plan origin → mark plan done + propagate the actual amount.
         const planRef = await findExpensePlanRef(db, apartmentId, next);
         if (planRef) {
@@ -857,6 +918,8 @@ async function importFinanceDocuments(db, apartmentId, userId, body) {
     const rows = body.rows || [];
     const documents = [];
     for (const row of rows) {
+        const notes = String(row.notes || '');
+        const reviewedStatus = row.status === 'paid' || row.status === 'unpaid' ? row.status : null;
         // eslint-disable-next-line no-await-in-loop
         const res = await saveFinanceDocument(db, apartmentId, userId, {
             document: {
@@ -864,7 +927,7 @@ async function importFinanceDocuments(db, apartmentId, userId, body) {
                 doc_date: row.doc_date || row.date,
                 source: 'excel',
                 source_file: body.source_file || null,
-                status: /paid/i.test(String(row.notes || '')) ? 'paid' : 'unpaid',
+                status: reviewedStatus || (/Payment:\s*Unpaid/i.test(notes) ? 'unpaid' : 'paid'),
             },
         });
         documents.push(res.document);
@@ -1184,16 +1247,25 @@ async function reorderBankStatementLines(db, apartmentId, body) {
     return { ok: true };
 }
 
+const bankLineTransactionId = (lineId) => `bankline_${String(lineId || '').trim()}`;
+
 async function createTxnFromBankLine(db, apartmentId, userId, body) {
     const hit = await findLine(db, apartmentId, body.line_id);
     if (!hit) throw Object.assign(new Error('Bank line not found.'), { status: 404 });
     const line = hit.line;
+    if (line.match_status !== 'UNMATCHED') {
+        if (line.match_status === 'MATCHED' && line.transaction_id) {
+            return { ok: true, txnId: line.transaction_id, alreadyPosted: true };
+        }
+        throw Object.assign(new Error('Bank line is not available for posting.'), { status: 409 });
+    }
     const credit = parseFloat(line.credit) || 0;
     const debit = parseFloat(line.debit) || 0;
     const isIncome = credit > 0;
     const amount = isIncome ? credit : debit;
     const res = await saveTransaction(db, apartmentId, {
         transaction: {
+            id: bankLineTransactionId(body.line_id),
             type: isIncome ? 'IN' : 'OUT',
             wallet: 'BANK',
             date: line.line_date,
@@ -1241,6 +1313,12 @@ async function createLedgerFromBankLineAuto(db, apartmentId, userId, body) {
     const hit = await findLine(db, apartmentId, body.line_id);
     if (!hit) throw Object.assign(new Error('Bank line not found.'), { status: 404 });
     const line = hit.line;
+    if (line.match_status !== 'UNMATCHED') {
+        if (line.match_status === 'MATCHED' && line.transaction_id) {
+            return { ok: true, txnId: line.transaction_id, alreadyPosted: true };
+        }
+        throw Object.assign(new Error('Bank line is not available for posting.'), { status: 409 });
+    }
     const credit = parseFloat(line.credit) || 0;
     const debit = parseFloat(line.debit) || 0;
     const isIncome = credit > 0;
@@ -1250,6 +1328,7 @@ async function createLedgerFromBankLineAuto(db, apartmentId, userId, body) {
     if (isIncome && /nobroker|maintenance|maint/.test(desc)) cat = 'Maintenance Collection';
     const res = await saveTransaction(db, apartmentId, {
         transaction: {
+            id: bankLineTransactionId(body.line_id),
             type: isIncome ? 'IN' : 'OUT',
             wallet: 'BANK',
             date: line.line_date,
@@ -1443,7 +1522,9 @@ async function saveExpensePlanItem(db, apartmentId, body) {
     const id = item.id || uid();
     const existing = list.find((x) => String(x.id) === String(id));
     const attachment_urls = await mergeExpensePlanAttachments(
+        db,
         apartmentId,
+        id,
         existing?.attachment_urls,
         body,
     );
@@ -1477,7 +1558,7 @@ async function deleteExpensePlanItem(db, apartmentId, body) {
     const cfg = await ensureConfig(db, apartmentId);
     const existing = (cfg.expensePlanItems || []).find((x) => String(x.id) === String(id));
     if (existing) {
-        if (!body.preserveAttachments) await deleteExpensePlanAttachmentKeys(existing.attachment_urls);
+        if (!body.preserveAttachments) await deleteExpensePlanAttachmentKeys(db, apartmentId, existing.attachment_urls, id);
     }
     const list = (cfg.expensePlanItems || []).filter((x) => String(x.id) !== String(id));
     const config = await saveConfig(db, apartmentId, { expensePlanItems: list });
@@ -1772,6 +1853,10 @@ async function completeExpensePlanItem(db, apartmentId, body) {
         if (!transaction) {
             throw Object.assign(new Error('Ledger row not found.'), { status: 404 });
         }
+        const paidAmt = roundMoney(Math.abs(parseFloat(transaction.amount) || 0));
+        if (paidAmt > 0) {
+            list[idx] = { ...list[idx], planned_amount: prev.planned_amount ?? prev.amount, amount: paidAmt };
+        }
         // If a bill was created from this plan item, link + sync it to the txn.
         if (list[idx].finance_document_id) {
             const doc = await db.collection('vouchers').findOne({
@@ -1780,6 +1865,7 @@ async function completeExpensePlanItem(db, apartmentId, body) {
             });
             if (doc) {
                 await syncDocToLedgerActual(db, apartmentId, doc, { id: transactionId, amount: transaction.amount });
+                await copyPlanDocsToBill(db, apartmentId, doc.id, { kind: 'oneoff', item_id: String(id) });
             }
         }
     }
@@ -1800,6 +1886,8 @@ async function reopenExpensePlanItem(db, apartmentId, body) {
         await setLedgerExpensePlanRef(db, apartmentId, prev.transaction_id, null);
     }
     const next = { ...prev, status: 'planned' };
+    if (prev.planned_amount != null) next.amount = prev.planned_amount;
+    delete next.planned_amount;
     delete next.completed_at;
     delete next.transaction_id;
     list[idx] = next;
@@ -1843,10 +1931,14 @@ async function linkExpensePlanItem(db, apartmentId, body) {
             });
             if (doc) {
                 await syncDocToLedgerActual(db, apartmentId, doc, { id: transactionId, amount: transaction.amount });
+                await copyPlanDocsToBill(db, apartmentId, doc.id, { kind: 'oneoff', item_id: String(id) });
             }
         }
     }
-    list[idx] = { ...prev, transaction_id: transactionId };
+    const paidAmt = transaction ? roundMoney(Math.abs(parseFloat(transaction.amount) || 0)) : 0;
+    list[idx] = paidAmt > 0
+        ? { ...prev, transaction_id: transactionId, planned_amount: prev.planned_amount ?? prev.amount, amount: paidAmt }
+        : { ...prev, transaction_id: transactionId };
     const config = await saveConfig(db, apartmentId, { expensePlanItems: list });
     return { ok: true, item: list[idx], transaction, config };
 }
@@ -1875,6 +1967,7 @@ async function setExpensePlanOccurrenceStatus(db, apartmentId, body) {
     );
     const links = { ...(prev.occurrence_links && typeof prev.occurrence_links === 'object' ? prev.occurrence_links : {}) };
     const financeDocLinks = { ...(prev.occurrence_finance_docs && typeof prev.occurrence_finance_docs === 'object' ? prev.occurrence_finance_docs : {}) };
+    const occAmounts = { ...(prev.occurrence_amounts && typeof prev.occurrence_amounts === 'object' ? prev.occurrence_amounts : {}) };
     const prevTxn = links[planDate] ? String(links[planDate]) : null;
     let transaction = null;
 
@@ -1913,6 +2006,7 @@ async function setExpensePlanOccurrenceStatus(db, apartmentId, body) {
                     });
                     if (doc) {
                         await syncDocToLedgerActual(db, apartmentId, doc, { id: transactionId, amount: transaction.amount });
+                        await copyPlanDocsToBill(db, apartmentId, doc.id, { kind: 'recurring', item_id: String(id), plan_date: planDate });
                     }
                 }
             } else {
@@ -1925,6 +2019,7 @@ async function setExpensePlanOccurrenceStatus(db, apartmentId, body) {
             await setLedgerExpensePlanRef(db, apartmentId, prevTxn, null);
         }
         delete links[planDate];
+        delete occAmounts[planDate];
         // Only delete finance doc link if no explicit finance_document_id was provided
         if (!hasFinanceDoc) {
             delete financeDocLinks[planDate];
@@ -1932,9 +2027,221 @@ async function setExpensePlanOccurrenceStatus(db, apartmentId, body) {
     }
 
     const completed_dates = [...set].sort();
-    list[idx] = { ...prev, completed_dates, occurrence_links: links, occurrence_finance_docs: financeDocLinks };
+    list[idx] = { ...prev, completed_dates, occurrence_links: links, occurrence_finance_docs: financeDocLinks, occurrence_amounts: occAmounts };
     const config = await saveConfig(db, apartmentId, { expensePlanRecurring: list });
     return { ok: true, recurring: list[idx], plan_date: planDate, status, transaction, config };
+}
+
+/**
+ * Close several open installments of one recurring template with a single ledger payment.
+ * Each installment's allocated share is stored as occurrence_amounts (overrides the planned
+ * amount, so the table shows what was actually paid). Allocations must sum to the payment.
+ * body: { recurring_id|id, transaction_id, allocations: { 'YYYY-MM-DD': amount, ... } }
+ */
+async function closeExpensePlanOccurrencesTogether(db, apartmentId, body) {
+    const id = body.recurring_id || body.id;
+    const transactionId = body.transaction_id ? String(body.transaction_id) : null;
+    const allocations = body.allocations && typeof body.allocations === 'object' ? body.allocations : {};
+    const dates = Object.keys(allocations).sort();
+    if (!id || !transactionId || !dates.length || dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+        throw Object.assign(new Error('recurring_id, transaction_id and allocations (YYYY-MM-DD → amount) required.'), { status: 400 });
+    }
+    const amounts = Object.fromEntries(dates.map((d) => [d, roundMoney(allocations[d])]));
+    if (dates.some((d) => !(amounts[d] > 0))) {
+        throw Object.assign(new Error('Each installment needs an amount greater than zero.'), { status: 400 });
+    }
+    const cfg = await ensureConfig(db, apartmentId);
+    const list = [...(cfg.expensePlanRecurring || [])];
+    const idx = list.findIndex((x) => String(x.id) === String(id));
+    if (idx < 0) throw Object.assign(new Error('Recurring template not found.'), { status: 404 });
+    const prev = list[idx];
+    const completed = new Set(
+        (Array.isArray(prev.completed_dates) ? prev.completed_dates : [])
+            .map((d) => String(d).slice(0, 10)),
+    );
+    const already = dates.filter((d) => completed.has(d));
+    if (already.length) {
+        throw Object.assign(new Error(`Already completed: ${already.join(', ')}.`), { status: 409 });
+    }
+    const txn = await db.collection('ledger_entries').findOne({ _id: transactionId, ...apt(apartmentId) });
+    if (!txn) throw Object.assign(new Error('Ledger row not found.'), { status: 404 });
+    const paid = roundMoney(Math.abs(parseFloat(txn.amount) || 0));
+    const allocated = roundMoney(dates.reduce((s, d) => s + amounts[d], 0));
+    if (Math.abs(allocated - paid) > 0.01) {
+        throw Object.assign(new Error(`Installments total ${allocated} but the ledger payment is ${paid}.`), { status: 400 });
+    }
+    const links = { ...(prev.occurrence_links || {}) };
+    const occAmounts = { ...(prev.occurrence_amounts || {}) };
+    let carryItem = null;
+    if (body.carry) {
+        const carryAmount = roundMoney(body.carry.amount);
+        const carryDate = String(body.carry.plan_date || '').slice(0, 10);
+        const planned = body.planned && typeof body.planned === 'object' ? body.planned : null;
+        if (!(carryAmount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(carryDate)) {
+            throw Object.assign(new Error('A balance needs an amount and a date (YYYY-MM-DD).'), { status: 400 });
+        }
+        if (!planned || dates.some((d) => planned[d] == null)) {
+            throw Object.assign(new Error('Planned amounts are required to keep a balance.'), { status: 400 });
+        }
+        const plannedTotal = roundMoney(dates.reduce((s, d) => s + roundMoney(planned[d]), 0));
+        if (Math.abs(plannedTotal - paid - carryAmount) > 0.01) {
+            throw Object.assign(new Error(`Balance ${carryAmount} must equal planned ${plannedTotal} minus paid ${paid}.`), { status: 400 });
+        }
+        carryItem = {
+            id: uid(),
+            apartment_id: apartmentId,
+            title: `${prev.title || prev.description || 'Recurring'} — balance`,
+            description: `Balance of ${dates.join(', ')} not paid in full`,
+            cat: prev.cat || null,
+            sub_category: prev.sub_category || null,
+            vendor_name: prev.vendor_name || null,
+            amount: carryAmount,
+            plan_date: carryDate,
+            due_date: carryDate,
+            status: 'planned',
+            attachment_urls: [],
+            finance_document_id: null,
+            carried_from: { recurring_id: String(id), dates },
+        };
+    }
+    for (const d of dates) {
+        const prevTxn = links[d] ? String(links[d]) : null;
+        if (prevTxn && prevTxn !== transactionId) {
+            // eslint-disable-next-line no-await-in-loop
+            await setLedgerExpensePlanRef(db, apartmentId, prevTxn, null);
+        }
+        links[d] = transactionId;
+        occAmounts[d] = amounts[d];
+        completed.add(d);
+    }
+    list[idx] = {
+        ...prev,
+        completed_dates: [...completed].sort(),
+        occurrence_links: links,
+        occurrence_amounts: occAmounts,
+    };
+    const config = await saveConfig(db, apartmentId, {
+        expensePlanRecurring: list,
+        ...(carryItem ? { expensePlanItems: [...(cfg.expensePlanItems || []), carryItem] } : {}),
+    });
+    await setLedgerExpensePlanRef(db, apartmentId, transactionId, {
+        kind: 'recurring',
+        item_id: String(id),
+        plan_date: dates[0],
+    });
+    return { ok: true, recurring: list[idx], item: carryItem, config };
+}
+
+/**
+ * Correct the ledger payment and split of installments that are already closed.
+ * The group keeps its dates; only the payment link and each share change.
+ * body: { recurring_id|id, transaction_id, allocations: { 'YYYY-MM-DD': amount, ... } }
+ */
+async function relinkExpensePlanOccurrencesTogether(db, apartmentId, body) {
+    const id = body.recurring_id || body.id;
+    const transactionId = body.transaction_id ? String(body.transaction_id) : null;
+    const allocations = body.allocations && typeof body.allocations === 'object' ? body.allocations : {};
+    const dates = Object.keys(allocations).sort();
+    if (!id || !transactionId || !dates.length || dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+        throw Object.assign(new Error('recurring_id, transaction_id and allocations (YYYY-MM-DD → amount) required.'), { status: 400 });
+    }
+    const amounts = Object.fromEntries(dates.map((d) => [d, roundMoney(allocations[d])]));
+    if (dates.some((d) => !(amounts[d] > 0))) {
+        throw Object.assign(new Error('Each installment needs an amount greater than zero.'), { status: 400 });
+    }
+    const cfg = await ensureConfig(db, apartmentId);
+    const list = [...(cfg.expensePlanRecurring || [])];
+    const idx = list.findIndex((x) => String(x.id) === String(id));
+    if (idx < 0) throw Object.assign(new Error('Recurring template not found.'), { status: 404 });
+    const prev = list[idx];
+    const completed = new Set(
+        (Array.isArray(prev.completed_dates) ? prev.completed_dates : [])
+            .map((d) => String(d).slice(0, 10)),
+    );
+    const notDone = dates.filter((d) => !completed.has(d));
+    if (notDone.length) {
+        throw Object.assign(new Error(`Not completed yet: ${notDone.join(', ')}.`), { status: 409 });
+    }
+    const txn = await db.collection('ledger_entries').findOne({ _id: transactionId, ...apt(apartmentId) });
+    if (!txn) throw Object.assign(new Error('Ledger row not found.'), { status: 404 });
+    const paid = roundMoney(Math.abs(parseFloat(txn.amount) || 0));
+    const allocated = roundMoney(dates.reduce((s, d) => s + amounts[d], 0));
+    if (Math.abs(allocated - paid) > 0.01) {
+        throw Object.assign(new Error(`Installments total ${allocated} but the ledger payment is ${paid}.`), { status: 400 });
+    }
+    const links = { ...(prev.occurrence_links || {}) };
+    const occAmounts = { ...(prev.occurrence_amounts || {}) };
+    const previousTxns = new Set(dates.map((d) => links[d]).filter(Boolean).map(String));
+    for (const d of dates) {
+        links[d] = transactionId;
+        occAmounts[d] = amounts[d];
+    }
+    list[idx] = { ...prev, occurrence_links: links, occurrence_amounts: occAmounts };
+    const config = await saveConfig(db, apartmentId, { expensePlanRecurring: list });
+    for (const old of previousTxns) {
+        if (old !== transactionId && !Object.values(links).some((v) => String(v) === old)) {
+            // eslint-disable-next-line no-await-in-loop
+            await setLedgerExpensePlanRef(db, apartmentId, old, null);
+        }
+    }
+    await setLedgerExpensePlanRef(db, apartmentId, transactionId, {
+        kind: 'recurring',
+        item_id: String(id),
+        plan_date: dates[0],
+    });
+    return { ok: true, recurring: list[idx], config };
+}
+
+/**
+ * Remove the ledger payment from a closed group. Every installment that shares the payment
+ * stays completed, but loses its link and paid override (paid falls back to planned).
+ * body: { recurring_id|id, plan_date }
+ */
+async function unlinkExpensePlanOccurrences(db, apartmentId, body) {
+    const id = body.recurring_id || body.id;
+    const planDates = (Array.isArray(body.plan_dates) && body.plan_dates.length ? body.plan_dates : [body.plan_date])
+        .map((d) => String(d || '').slice(0, 10));
+    if (!id || planDates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+        throw Object.assign(new Error('recurring_id and plan_dates (YYYY-MM-DD) required.'), { status: 400 });
+    }
+    const cfg = await ensureConfig(db, apartmentId);
+    const list = [...(cfg.expensePlanRecurring || [])];
+    const idx = list.findIndex((x) => String(x.id) === String(id));
+    if (idx < 0) throw Object.assign(new Error('Recurring template not found.'), { status: 404 });
+    const prev = list[idx];
+    const links = { ...(prev.occurrence_links || {}) };
+    const occAmounts = { ...(prev.occurrence_amounts || {}) };
+    const txnIds = new Set(planDates.map((d) => links[d]).filter(Boolean).map(String));
+    const closedNow = new Set((prev.completed_dates || []).map((d) => String(d).slice(0, 10)));
+    const closedSelected = planDates.filter((d) => closedNow.has(d));
+    if (!txnIds.size && !closedSelected.length) {
+        throw Object.assign(new Error('None of the selected installments is closed.'), { status: 409 });
+    }
+    // A payment covers every installment it paid, so all of them go back to open.
+    // Closed installments without a payment (legacy closes) are reopened on their own.
+    const reopened = [...new Set([
+        ...Object.keys(links).filter((d) => txnIds.has(String(links[d]))),
+        ...closedSelected,
+    ])];
+    for (const d of reopened) {
+        delete links[d];
+        delete occAmounts[d];
+    }
+    const completed = (prev.completed_dates || [])
+        .map((d) => String(d).slice(0, 10))
+        .filter((d) => !reopened.includes(d));
+    list[idx] = {
+        ...prev,
+        completed_dates: [...new Set(completed)].sort(),
+        occurrence_links: links,
+        occurrence_amounts: occAmounts,
+    };
+    const config = await saveConfig(db, apartmentId, { expensePlanRecurring: list });
+    for (const txnId of txnIds) {
+        // eslint-disable-next-line no-await-in-loop
+        await setLedgerExpensePlanRef(db, apartmentId, txnId, null);
+    }
+    return { ok: true, recurring: list[idx], reopened, config };
 }
 
 /**
@@ -1966,6 +2273,7 @@ async function linkExpensePlanOccurrenceDoc(db, apartmentId, body) {
     }
     list[idx] = { ...prev, occurrence_finance_docs: financeDocLinks };
     const config = await saveConfig(db, apartmentId, { expensePlanRecurring: list });
+    if (financeDocId) await copyPlanDocsToBill(db, apartmentId, financeDocId, { kind: 'recurring', item_id: String(id), plan_date: planDate });
     return { ok: true, recurring: list[idx], config };
 }
 
@@ -2019,7 +2327,9 @@ async function saveExpensePlanRecurring(db, apartmentId, body) {
     const id = item.id || uid();
     const existing = list.find((x) => String(x.id) === String(id));
     const attachment_urls = await mergeExpensePlanAttachments(
+        db,
         apartmentId,
+        id,
         existing?.attachment_urls,
         body,
     );
@@ -2063,7 +2373,7 @@ async function deleteExpensePlanRecurring(db, apartmentId, body) {
     const cfg = await ensureConfig(db, apartmentId);
     const existing = (cfg.expensePlanRecurring || []).find((x) => String(x.id) === String(id));
     if (existing) {
-        if (!body.preserveAttachments) await deleteExpensePlanAttachmentKeys(existing.attachment_urls);
+        if (!body.preserveAttachments) await deleteExpensePlanAttachmentKeys(db, apartmentId, existing.attachment_urls, id);
     }
     const list = (cfg.expensePlanRecurring || []).filter((x) => String(x.id) !== String(id));
     const config = await saveConfig(db, apartmentId, { expensePlanRecurring: list });
@@ -2528,6 +2838,14 @@ export async function runFinanceMongoMutation(action, { db, apartmentId, user, b
             return linkExpensePlanItem(db, apartmentId, body);
         case 'setExpensePlanOccurrenceStatus':
             return setExpensePlanOccurrenceStatus(db, apartmentId, body);
+        case 'closeExpensePlanOccurrencesTogether':
+            return closeExpensePlanOccurrencesTogether(db, apartmentId, body);
+        case 'relinkExpensePlanOccurrencesTogether':
+            return relinkExpensePlanOccurrencesTogether(db, apartmentId, body);
+        case 'unlinkExpensePlanOccurrences':
+            return unlinkExpensePlanOccurrences(db, apartmentId, body);
+        case 'linkExpensePlanItemDoc':
+            return linkExpensePlanItemDoc(db, apartmentId, body);
         case 'linkExpensePlanOccurrenceDoc':
             return linkExpensePlanOccurrenceDoc(db, apartmentId, body);
         case 'deferExpensePlanItems':

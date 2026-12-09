@@ -312,6 +312,22 @@ export async function postFinanceMongoMutation(action, payload = {}) {
             `/api/finance/expense-plan/recurring/${encodeURIComponent(p.recurring_id || p.id)}/occurrence`,
             { method: 'POST', body: p },
         ),
+        closeExpensePlanOccurrencesTogether: () => financeNewFetch(
+            `/api/finance/expense-plan/recurring/${encodeURIComponent(p.recurring_id || p.id)}/close-together`,
+            { method: 'POST', body: p },
+        ),
+        linkExpensePlanItemDoc: () => financeNewFetch(
+            `/api/finance/expense-plan/items/${encodeURIComponent(p.id)}/doc`,
+            { method: 'POST', body: p },
+        ),
+        unlinkExpensePlanOccurrences: () => financeNewFetch(
+            `/api/finance/expense-plan/recurring/${encodeURIComponent(p.recurring_id || p.id)}/unlink`,
+            { method: 'POST', body: p },
+        ),
+        relinkExpensePlanOccurrencesTogether: () => financeNewFetch(
+            `/api/finance/expense-plan/recurring/${encodeURIComponent(p.recurring_id || p.id)}/relink`,
+            { method: 'POST', body: p },
+        ),
         linkExpensePlanOccurrenceDoc: () => financeNewFetch(
             `/api/finance/expense-plan/recurring/${encodeURIComponent(p.recurring_id || p.id)}/occurrence-doc`,
             { method: 'POST', body: p },

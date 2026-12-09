@@ -56,6 +56,9 @@ const MUTATION_PACKS = {
     reopenExpensePlanItem: ['ledger', 'ledgerSummary'],
     linkExpensePlanItem: ['ledger', 'ledgerSummary'],
     setExpensePlanOccurrenceStatus: ['ledger', 'ledgerSummary'],
+    closeExpensePlanOccurrencesTogether: ['ledger', 'ledgerSummary'],
+    relinkExpensePlanOccurrencesTogether: ['ledger', 'ledgerSummary'],
+    unlinkExpensePlanOccurrences: ['ledger', 'ledgerSummary'],
     // tableWrite: caller (mongoWrite) reloads the specific table pack
 };
 

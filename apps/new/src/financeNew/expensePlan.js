@@ -189,6 +189,29 @@ const rowActionsHtml = ({ editAttr, editValue, delAttr, delValue }) => {
   </td>`;
 };
 
+/** Planned amount of installment i (period schedule, else the template amount). Ignores paid overrides. */
+const plannedAmountForIdx = (tmpl, i) => {
+  const periodAmountsArr = parsePeriodAmounts(tmpl?.period_amounts) || [];
+  return periodAmountsArr[i] != null ? round2(periodAmountsArr[i]) : round2(parseFloat(tmpl?.amount) || 0);
+};
+
+/** Every installment of a template with its planned amount and paid share (null while unpaid). */
+const installmentSchedule = (tmpl) => {
+  const occAmounts = tmpl?.occurrence_amounts && typeof tmpl.occurrence_amounts === 'object' ? tmpl.occurrence_amounts : {};
+  const done = new Set((Array.isArray(tmpl?.completed_dates) ? tmpl.completed_dates : []).map((d) => String(d).slice(0, 10)));
+  const dates = tmpl ? listOccurrenceDates({
+    startDate: String(tmpl.start_date || '').slice(0, 10),
+    cadence: tmpl.cadence,
+    termCount: tmpl.term_count || 120,
+    periodDates: Array.isArray(tmpl.period_dates) ? tmpl.period_dates : null,
+  }) : [];
+  return dates.map((iso, index) => {
+    const planned = plannedAmountForIdx(tmpl, index);
+    const paid = occAmounts[iso] != null ? round2(occAmounts[iso]) : (done.has(iso) ? planned : null);
+    return { iso, index, planned, paid, done: done.has(iso) };
+  });
+};
+
 const detailActionsHtml = ({
   editAttr,
   editValue,
@@ -1300,13 +1323,13 @@ const searchLedgerOutForPlan = async (plan, query = '') => {
   // Use a wider date window (12 months total, +/-6 months from plan date)
   // so users can find payments made earlier/later in the year.
   const planDate = plan?.plan_date || plan?.due_date;
+  const shiftMonths = (iso, delta) => {
+    const d = new Date(iso);
+    d.setMonth(d.getMonth() + delta);
+    return d.toISOString().slice(0, 10);
+  };
   const window = planDate
-    ? {
-        date_from: new Date(planDate).setMonth(new Date(planDate).getMonth() - 6)
-          .toISOString().slice(0, 10),
-        date_to: new Date(planDate).setMonth(new Date(planDate).getMonth() + 6)
-          .toISOString().slice(0, 10),
-      }
+    ? { date_from: shiftMonths(planDate, -6), date_to: shiftMonths(planDate, 6) }
     : {};
 
   const fetchOut = async (extra) => {
@@ -1364,6 +1387,7 @@ const closeCompleteLinkModal = () => {
   if (modal) modal.hidden = true;
   const search = document.getElementById('fn-eplan-complete-search');
   if (search) search.value = '';
+  renderMultiSplit();
 };
 
 const renderCompleteLinkList = (rows, { loading = false, error = null } = {}) => {
@@ -1384,9 +1408,10 @@ const renderCompleteLinkList = (rows, { loading = false, error = null } = {}) =>
   list.innerHTML = rows.map((t) => {
     const score = scoreLedgerCandidate(t, completeLinkCtx.plan);
     const match = score >= 5 ? ' · strong match' : (score >= 3 ? ' · likely' : '');
-    return `<button type="button" class="fdoc-link-row" data-eplan-complete-txn="${esc(t.id)}">
+    const picked = completeLinkCtx.transaction && String(completeLinkCtx.transaction.id) === String(t.id);
+    return `<button type="button" class="fdoc-link-row${picked ? ' eplan-split-pick' : ''}" data-eplan-complete-txn="${esc(t.id)}"${picked ? ' aria-pressed="true"' : ''}>
       <span class="fdoc-link-row__main">${esc(ledgerTxnLabel(t))}</span>
-      <span class="fdoc-link-row__sub">${esc(t.type || 'OUT')}${match}</span>
+      <span class="fdoc-link-row__sub">${esc(t.type || 'OUT')}${match}${picked ? ' · ✓ selected' : ''}</span>
     </button>`;
   }).join('');
 };
@@ -1420,12 +1445,25 @@ const scheduleCompleteLinkSearch = (delayMs = 280) => {
  * mode: 'complete' | 'link'
  * kind: 'oneoff' | 'recurring'
  */
-const openCompleteLinkModal = ({ mode = 'complete', kind, id, planDate = null, plan }) => {
+const openCompleteLinkModal = ({ mode = 'complete', kind, id, planDate = null, plan, installments = null, correction = null }) => {
   if (!canEditPlan()) {
     alert('You do not have permission to edit the expense plan.');
     return;
   }
-  completeLinkCtx = { mode, kind, id, planDate, plan, results: [] };
+  completeLinkCtx = {
+    mode,
+    kind,
+    id,
+    planDate: planDate || installments?.[0]?.date || null,
+    plan,
+    results: [],
+    installments,
+    base: installments ? [...installments] : [],
+    extra: [],
+    excessMode: 'close',
+    transaction: correction?.transaction || null,
+    correction,
+  };
   const modal = document.getElementById('fn-eplan-complete-modal');
   const title = document.getElementById('fn-eplan-complete-title');
   const summary = document.getElementById('fn-eplan-complete-summary');
@@ -1434,30 +1472,429 @@ const openCompleteLinkModal = ({ mode = 'complete', kind, id, planDate = null, p
   const searchEl = document.getElementById('fn-eplan-complete-search');
   if (!modal) return;
 
+  const multi = mode === 'multi';
+  const plannedTotal = multi ? round2(installments.reduce((s, i) => s + i.amount, 0)) : 0;
+  const count = multi ? `${installments.length} installment${installments.length === 1 ? '' : 's'}` : '';
   if (title) {
-    title.textContent = mode === 'link' ? 'Link ledger payment' : 'Mark complete';
+    title.textContent = correction
+      ? `Change ledger payment · ${count}`
+      : (multi
+        ? (installments.length === 1 ? 'Mark complete' : `Close ${count} together`)
+        : (mode === 'link' ? 'Link ledger payment' : 'Mark complete'));
   }
   if (summary) {
-    summary.textContent = [
-      plan?.title || plan?.description || 'Planned expense',
-      plan?.amount != null ? formatMoney(plan.amount) : null,
-      plan?.plan_date ? `planned ${fmtDate(plan.plan_date)}` : null,
-    ].filter(Boolean).join(' · ');
+    summary.textContent = multi
+      ? [plan?.title || 'Recurring', `planned ${formatMoney(plannedTotal)}`].join(' · ')
+      : [
+        plan?.title || plan?.description || 'Planned expense',
+        plan?.amount != null ? formatMoney(plan.amount) : null,
+        plan?.plan_date ? `planned ${fmtDate(plan.plan_date)}` : null,
+      ].filter(Boolean).join(' · ');
   }
   if (hint) {
-    hint.textContent = mode === 'link'
-      ? 'Search ledger OUT payments (amount, category, vendor). Results load on demand.'
-      : 'Search for the booked ledger payment — or complete without a link.';
+    hint.textContent = correction
+      ? 'Pick the ledger payment these closed installments should point to, then adjust how it splits across them.'
+      : multi
+        ? 'Pick the ledger payment that covered these installments, then confirm how it splits across them.'
+      : (mode === 'link'
+        ? 'Search ledger OUT payments (amount, category, vendor). Results load on demand.'
+        : 'Search for the booked ledger payment — or complete without a link.');
   }
   if (nolink) {
-    nolink.hidden = mode === 'link';
+    nolink.hidden = mode !== 'complete';
     nolink.textContent = 'Complete without link';
   }
+  renderMultiSplit();
   if (searchEl) searchEl.value = defaultLedgerSearchSeed(plan);
   modal.hidden = false;
   renderCompleteLinkList([], { loading: true });
   void runCompleteLinkSearch();
   setTimeout(() => searchEl?.focus(), 40);
+};
+
+/** Plan header for a multi-close, plus the default date for a carried balance (the next scheduled installment). */
+const multiPlanFor = (tmpl, installments) => {
+  const first = installments.reduce((m, i) => (i.date < m ? i.date : m), installments[0].date);
+  const last = installments.reduce((m, i) => (i.date > m ? i.date : m), installments[0].date);
+  const schedule = installmentSchedule(tmpl);
+  const next = schedule.find((s) => s.iso > last)?.iso;
+  const fallback = new Date(`${last}T12:00:00`);
+  fallback.setMonth(fallback.getMonth() + 1);
+  const pool = schedule
+    .filter((s) => !s.done && !installments.some((i) => i.date === s.iso))
+    .slice(0, 12)
+    .map((s) => ({ date: s.iso, amount: s.planned, index: String(s.index + 1) }));
+  return {
+    title: tmpl?.title || tmpl?.description || 'Recurring',
+    plan_date: first,
+    carry_default: next || toIsoLocal(fallback),
+    pool,
+  };
+};
+
+/** Open the picker to re-point a closed group at another ledger payment, starting from its current split. */
+const openRegroupModal = async (recurringId, txnId) => {
+  const tmpl = getRecurring().find((t) => t.id === recurringId);
+  if (!tmpl || !txnId) return;
+  const payTxn = await fetchLedgerTxnById(txnId);
+  if (!payTxn) throw new Error('Ledger payment not found.');
+  const group = installmentSchedule(tmpl).filter((s) => String(tmpl.occurrence_links?.[s.iso] || '') === String(txnId));
+  if (!group.length) return;
+  openCompleteLinkModal({
+    mode: 'multi',
+    kind: 'recurring',
+    id: recurringId,
+    plan: { title: tmpl.title || tmpl.description || 'Recurring', plan_date: group[0].iso },
+    installments: group.map((s) => ({ date: s.iso, amount: s.planned, index: String(s.index + 1) })),
+    correction: { transaction: payTxn, prefill: group.map((s) => s.paid) },
+  });
+};
+
+/** Default split of one payment across installments (date order): fill each to its planned amount, last takes the rest. */
+const splitPaymentAcrossInstallments = (paid, installments) => {
+  let remaining = round2(paid);
+  return installments.map((inst, k) => {
+    const amt = k === installments.length - 1 ? remaining : Math.min(round2(inst.amount), remaining);
+    const v = round2(Math.max(0, amt));
+    remaining = round2(remaining - v);
+    return v;
+  });
+};
+
+const multiPaidAmount = () => round2(Math.abs(parseFloat(completeLinkCtx?.transaction?.amount) || 0));
+
+const updateSplitTotal = () => {
+  const saveBtn = document.getElementById('fn-eplan-complete-split-save');
+  const totalEl = document.getElementById('fn-eplan-split-total');
+  const inputs = [...document.querySelectorAll('#fn-eplan-complete-split .eplan-split__input')];
+  const paid = multiPaidAmount();
+  const values = inputs.map((el) => round2(parseFloat(el.value) || 0));
+  const sum = round2(values.reduce((s, v) => s + v, 0));
+  const ok = values.length > 0 && values.every((v) => v > 0) && Math.abs(sum - paid) <= 0.01;
+  if (totalEl) totalEl.textContent = `Allocated ${formatMoney(sum)} of ${formatMoney(paid)}${ok ? ' ✓' : ' — must equal the payment'}`;
+  if (saveBtn) saveBtn.disabled = !ok;
+};
+
+/** Rebuild the picked installments from the base selection plus any advance-applied open installments. */
+const setPickerInstallments = () => {
+  const ctx = completeLinkCtx;
+  ctx.installments = [...ctx.base, ...ctx.extra].sort((a, b) => a.date.localeCompare(b.date));
+};
+
+/** Overpayment choice: close the selected installments, or apply the extra as an advance to open ones. */
+const setExcessMode = (mode) => {
+  const ctx = completeLinkCtx;
+  if (!ctx) return;
+  ctx.excessMode = mode;
+  ctx.extra = [];
+  if (mode === 'advance') {
+    let need = round2(multiPaidAmount() - ctx.base.reduce((s, i) => s + i.amount, 0));
+    for (const p of ctx.plan?.pool || []) {
+      if (need <= 0.01) break;
+      ctx.extra.push(p);
+      need = round2(need - p.amount);
+    }
+  }
+  setPickerInstallments();
+  renderMultiSplit();
+};
+
+const togglePoolInstallment = (date, on) => {
+  const ctx = completeLinkCtx;
+  const item = (ctx?.plan?.pool || []).find((p) => p.date === date);
+  if (!item) return;
+  ctx.extra = on
+    ? [...ctx.extra.filter((p) => p.date !== date), item]
+    : ctx.extra.filter((p) => p.date !== date);
+  setPickerInstallments();
+  renderMultiSplit();
+};
+
+/** Unlinked OUT bills that could belong to this payment, best match first (amount, date, vendor). */
+/** Bills already attached to this payment (ledger link set), so the picker can keep them instead of creating a duplicate. */
+const attachedBillsFor = async (txn) => {
+  const json = await financeNewFetch('/api/finance/vouchers', {
+    query: { limit: 20, offset: 0, kind: 'OUT', status: 'all', transaction_ids: String(txn.id) },
+    timeout: 15000,
+  });
+  return (Array.isArray(json.rows) ? json.rows : [])
+    .filter((d) => String(d.transaction_id || d.ledgerEntryId || '') === String(txn.id))
+    .map((d) => ({ ...d, id: d.id || d._id }));
+};
+
+/** Plan-link check for a bill: does it belong to the plan item/installments being closed? */
+const billBelongsToThisPlan = (d, ctx) => {
+  if (!ctx) return false;
+  if (ctx.kind === 'oneoff') return String(d.expense_plan_item_id || '') === String(ctx.id);
+  const dates = new Set((ctx.installments || []).map((i) => i.date));
+  return String(d.expense_plan_recurring_id || '') === String(ctx.id)
+    && dates.has(String(d.expense_plan_date || '').slice(0, 10));
+};
+
+/**
+ * Bills that can be attached to this payment. Two links are tracked separately:
+ *  - ledger link (transaction_id): the bill is already paid by a payment → excluded;
+ *  - plan link (expense_plan_item_id / expense_plan_recurring_id): the bill is planned → kept,
+ *    and bills for this plan item rank first.
+ */
+const billCandidates = async (txn, query = '', ctx = null) => {
+  const q = String(query || '').trim().toLowerCase();
+  const json = await financeNewFetch('/api/finance/vouchers', {
+    query: { limit: 60, offset: 0, unlinked: '1', kind: 'OUT', status: 'all', ...(q ? { q } : {}) },
+    timeout: 15000,
+  });
+  const rows = Array.isArray(json.rows) ? json.rows : [];
+  const amt = Math.abs(parseFloat(txn.amount) || 0);
+  const day = String(txn.date || '').slice(0, 10);
+  return rows
+    .filter((d) => !d.transaction_id && !d.ledgerEntryId && d.status !== 'void')
+    .map((d) => {
+      const dAmt = Math.abs(parseFloat(d.amount) || 0);
+      const forThisPlan = billBelongsToThisPlan(d, ctx);
+      const planLinked = !!(d.expense_plan_item_id || d.expense_plan_recurring_id);
+      const score = (Math.abs(dAmt - amt) < 0.01 ? 5 : 0)
+        + (String(d.doc_date || '').slice(0, 10) === day ? 1 : 0)
+        + (txn.vendor_name && d.vendor_name && d.vendor_name === txn.vendor_name ? 2 : 0)
+        + (forThisPlan ? 10 : 0);
+      return { ...d, id: d.id || d._id, score, forThisPlan, planLinked, otherPlan: planLinked && !forThisPlan };
+    })
+    .sort((a, b) => b.score - a.score);
+};
+
+/** Bill step under the picked payment: pick a matching bill, create one, or link none. */
+const renderBillStep = () => {
+  const el = document.getElementById('fn-eplan-bill-step');
+  const ctx = completeLinkCtx;
+  if (!el) return;
+  const show = !!ctx?.transaction && !ctx.correction;
+  el.hidden = !show;
+  if (!show) {
+    el.innerHTML = '';
+    return;
+  }
+  const cur = ctx.bill || { mode: 'none' };
+  const checked = (mode, id = null) => (cur.mode === mode && (mode !== 'link' || cur.document_id === id) ? ' checked' : '');
+  const opts = ctx.billOptions || [];
+  const billRow = (d) => `<label class="eplan-split__choice"><input type="radio" name="eplan-bill" value="link:${esc(d.id)}"${checked('link', d.id)} /> ${esc(d.vendor_name || d.description || 'Bill')} · ${formatMoney(d.amount)} · ${esc(fmtDate(d.doc_date))}${d.forThisPlan ? ' <span class="eplan-bill__match">this plan</span>' : ''}${d.score >= 5 && !d.forThisPlan ? ' <span class="eplan-bill__match">amount match</span>' : ''}${d.otherPlan ? ' <span class="eplan-bill__match">planned for another item</span>' : ''}</label>`;
+  const planned = opts.filter((d) => d.forThisPlan);
+  const others = opts.filter((d) => !d.forThisPlan);
+  if ((ctx.billAttached || []).length) {
+    el.innerHTML = `
+      <p class="eplan-split__head">Bill for this payment</p>
+      ${ctx.billAttached.map((d) => `<div class="eplan-split__choice">${esc(d.vendor_name || d.description || 'Bill')} · ${formatMoney(d.amount)} · ${esc(fmtDate(d.doc_date))} <span class="eplan-bill__match">linked</span></div>`).join('')}`;
+    ctx.bill = { mode: 'link', document_id: ctx.billAttached[0].id };
+    return;
+  }
+  el.innerHTML = `
+    <p class="eplan-split__head">Bill for this payment</p>
+    <input type="search" id="fn-eplan-bill-q" class="expense-combobox" placeholder="Search bills by vendor, description or amount…" value="${esc(ctx.billQuery || '')}" />
+    ${ctx.billError ? `<p class="eplan-split__head">${esc(ctx.billError)}</p>` : ''}
+    ${planned.length ? `<p class="eplan-split__head">Planned for this item</p>${planned.map(billRow).join('')}` : ''}
+    ${others.length ? `<p class="eplan-split__head">${planned.length ? 'Other unlinked bills' : 'Unlinked bills'}</p>${others.map(billRow).join('')}` : ''}
+    ${!opts.length ? `<p class="eplan-split__head">${ctx.billQuery ? 'No bills match this search.' : 'No unlinked bills yet.'}</p>` : ''}
+    <label class="eplan-split__choice"><input type="radio" name="eplan-bill" value="create"${checked('create')} /> Create a new bill from this payment</label>
+    <label class="eplan-split__choice"><input type="radio" name="eplan-bill" value="none"${checked('none')} /> Don't link a bill</label>`;
+  const qEl = el.querySelector('#fn-eplan-bill-q');
+  if (qEl) {
+    let timer = null;
+    qEl.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        ctx.billQuery = qEl.value;
+        try {
+          ctx.billOptions = await billCandidates(ctx.transaction, ctx.billQuery, ctx);
+          ctx.billError = null;
+        } catch (err) {
+          ctx.billOptions = [];
+          ctx.billError = err?.message || 'Could not search bills.';
+        }
+        if (completeLinkCtx === ctx) renderBillStep();
+      }, 250);
+    });
+  }
+  el.querySelectorAll('input[name="eplan-bill"]').forEach((r) => r.addEventListener('change', () => {
+    const [mode, id] = r.value.split(':');
+    ctx.bill = mode === 'link' ? { mode, document_id: id } : { mode };
+  }));
+};
+
+/** Save the chosen bill and link it to the payment, plus the plan origin where one applies. */
+const attachBillToPayment = async (txn, bill, { recurringId = null, recurringDate = null, oneOffId = null } = {}) => {
+  if (!txn || !bill || bill.mode === 'none') return;
+  const apt = portalState.access?.activeApartmentId;
+  let docId = bill.mode === 'link' ? bill.document_id : null;
+  if (bill.mode === 'create') {
+    const res = await postFnMutation('saveFinanceDocument', {
+      apartment_id: apt,
+      document: {
+        kind: 'OUT',
+        doc_date: String(txn.date || '').slice(0, 10) || todayISO(),
+        amount: Math.abs(parseFloat(txn.amount) || 0),
+        cat: txn.cat || 'Other',
+        sub_category: txn.sub_category || null,
+        vendor_name: txn.vendor_name || null,
+        description: txn.description || null,
+        transaction_id: null,
+        source: 'expense_plan',
+        ...(oneOffId ? { expense_plan_item_id: oneOffId } : {}),
+      },
+      keepAttachments: [],
+      removeAttachments: [],
+      newAttachmentFiles: [],
+    });
+    docId = res.document?.id || null;
+    if (!docId) throw new Error('Could not create the bill.');
+  }
+  if (!docId) return;
+  await postFnMutation('linkFinanceDocuments', { apartment_id: apt, transaction_id: txn.id, document_ids: [docId] });
+  if (oneOffId) await postFnMutation('linkExpensePlanItemDoc', { apartment_id: apt, id: oneOffId, finance_document_id: docId });
+  if (recurringId && recurringDate) {
+    const r = await postFnMutation('linkExpensePlanOccurrenceDoc', {
+      apartment_id: apt,
+      recurring_id: recurringId,
+      plan_date: recurringDate,
+      finance_document_id: docId,
+    });
+    if (r.recurring) applyRecurringLocally(r.recurring);
+  }
+};
+
+const renderMultiSplit = () => {
+  const panel = document.getElementById('fn-eplan-complete-split');
+  const saveBtn = document.getElementById('fn-eplan-complete-split-save');
+  const nolinkBtn = document.getElementById('fn-eplan-complete-nolink');
+  const ctx = completeLinkCtx;
+  const picked = !!ctx?.transaction;
+  const isMulti = ctx?.mode === 'multi';
+  const show = isMulti && picked;
+  if (saveBtn) {
+    saveBtn.hidden = !picked;
+    saveBtn.disabled = false;
+    saveBtn.textContent = isMulti
+      ? (ctx.installments.length > 1 ? 'Close together' : 'Mark complete')
+      : 'Save';
+  }
+  if (nolinkBtn && ctx) {
+    nolinkBtn.hidden = isMulti
+      ? (picked || !!ctx.correction || ctx.installments.length !== 1)
+      : (picked || ctx.mode !== 'complete');
+  }
+  renderBillStep();
+  if (!panel) return;
+  panel.hidden = !show;
+  if (!show) {
+    panel.innerHTML = '';
+    return;
+  }
+  const paid = multiPaidAmount();
+  const saved = ctx.correction?.prefill;
+  const keepsSavedSplit = ctx.correction?.transaction && String(ctx.correction.transaction.id) === String(ctx.transaction.id)
+    && Array.isArray(saved) && saved.every((v) => v != null)
+    && Math.abs(round2(saved.reduce((s, v) => s + v, 0)) - paid) <= 0.01;
+  const prefill = keepsSavedSplit ? saved : splitPaymentAcrossInstallments(paid, ctx.installments);
+  const plannedTotal = round2(ctx.installments.reduce((s, i) => s + i.amount, 0));
+  const short = round2(plannedTotal - paid);
+  const baseTotal = round2(ctx.base.reduce((s, i) => s + i.amount, 0));
+  const baseExcess = round2(paid - baseTotal);
+  const advanceMode = ctx.excessMode === 'advance';
+  const poolRows = (ctx.plan?.pool || []).map((p) => {
+    const on = ctx.extra.some((x) => x.date === p.date);
+    return `<label class="eplan-split__choice"><input type="checkbox" class="eplan-split__pool" data-date="${esc(p.date)}" ${on ? 'checked' : ''} /> #${esc(p.index)} · ${esc(fmtDate(p.date))} · planned ${formatMoney(p.amount)}</label>`;
+  }).join('');
+  const excessHtml = !ctx.correction && baseExcess > 0.01
+    ? `<div class="eplan-split__short eplan-split__excess">
+        <p class="eplan-split__head">Paid ${formatMoney(paid)} against ${formatMoney(baseTotal)} planned — <strong>${formatMoney(baseExcess)}</strong> more than planned.</p>
+        <label class="eplan-split__choice"><input type="radio" name="eplan-excess" value="close" ${advanceMode ? '' : 'checked'} /> Close these installments — the extra is added to the last one's paid amount</label>
+        <label class="eplan-split__choice"><input type="radio" name="eplan-excess" value="advance" ${advanceMode ? 'checked' : ''} /> Apply the extra as an advance to open installments</label>
+        ${advanceMode ? (poolRows ? `<div class="eplan-split__pool-list">${poolRows}</div>` : '<p class="eplan-split__head">No open installments to apply this to.</p>') : ''}
+      </div>`
+    : '';
+  const shortHtml = !ctx.correction && short > 0.01
+    ? `<div class="eplan-split__short" data-short="${short}">
+        <p class="eplan-split__head">Paid ${formatMoney(paid)} against ${formatMoney(plannedTotal)} planned — short by <strong>${formatMoney(short)}</strong>.</p>
+        <label class="eplan-split__choice"><input type="radio" name="eplan-short" value="close" checked /> Close fully — these installments settle at the amount paid</label>
+        <label class="eplan-split__choice"><input type="radio" name="eplan-short" value="carry" /> Keep ${formatMoney(short)} open as another installment on <input type="date" id="fn-eplan-short-date" class="expense-combobox" value="${esc(ctx.plan?.carry_default || '')}" /></label>
+      </div>`
+    : '';
+  panel.innerHTML = `
+    <p class="eplan-split__head">Split the ${formatMoney(paid)} payment across these installments. Edit the amounts if they differ (e.g. paid without GST).</p>
+    <table class="eplan-split__table">
+      <tbody>${ctx.installments.map((inst, k) => `<tr>
+        <td>#${esc(inst.index)} · ${esc(fmtDate(inst.date))}</td>
+        <td class="eplan-split__planned">planned ${formatMoney(inst.amount)}</td>
+        <td><input type="number" step="0.01" min="0" class="expense-combobox eplan-split__input" data-split-date="${esc(inst.date)}" value="${prefill[k]}" aria-label="Amount for ${esc(fmtDate(inst.date))}" /></td>
+      </tr>`).join('')}</tbody>
+    </table>
+    <p class="eplan-split__total" id="fn-eplan-split-total"></p>
+    ${excessHtml}
+    ${shortHtml}`;
+  panel.querySelectorAll('.eplan-split__input').forEach((el) => el.addEventListener('input', updateSplitTotal));
+  panel.querySelectorAll('input[name="eplan-excess"]').forEach((r) => r.addEventListener('change', () => setExcessMode(r.value)));
+  panel.querySelectorAll('.eplan-split__pool').forEach((cb) => cb.addEventListener('change', () => togglePoolInstallment(cb.dataset.date, cb.checked)));
+  updateSplitTotal();
+};
+
+const selectMultiTxn = async (txnId) => {
+  const ctx = completeLinkCtx;
+  if (!ctx) return;
+  ctx.transaction = ctx.results.find((t) => String(t.id) === String(txnId)) || null;
+  ctx.billError = null;
+  ctx.billAttached = ctx.transaction ? await attachedBillsFor(ctx.transaction).catch(() => []) : [];
+  ctx.billOptions = ctx.transaction
+    ? await billCandidates(ctx.transaction, ctx.billQuery || '', ctx).catch((err) => {
+      ctx.billError = err?.message || 'Could not load bills.';
+      return [];
+    })
+    : [];
+  if (completeLinkCtx !== ctx) return;
+  const best = ctx.billOptions.find((d) => d.forThisPlan) || ctx.billOptions.find((d) => d.score >= 5 && !d.otherPlan);
+  const attached = (ctx.billAttached || [])[0];
+  ctx.bill = attached
+    ? { mode: 'link', document_id: attached.id }
+    : (best ? { mode: 'link', document_id: best.id } : { mode: 'create' });
+  renderCompleteLinkList(ctx.results);
+  renderMultiSplit();
+};
+
+const submitMultiClose = async () => {
+  const ctx = completeLinkCtx;
+  if (!ctx || ctx.mode !== 'multi' || !ctx.transaction) return;
+  const allocations = Object.fromEntries(
+    [...document.querySelectorAll('#fn-eplan-complete-split .eplan-split__input')]
+      .map((el) => [el.dataset.splitDate, round2(parseFloat(el.value) || 0)]),
+  );
+  const action = ctx.correction ? 'relinkExpensePlanOccurrencesTogether' : 'closeExpensePlanOccurrencesTogether';
+  const shortBox = document.querySelector('#fn-eplan-complete-split .eplan-split__short[data-short]');
+  const carrying = !ctx.correction && !!shortBox
+    && document.querySelector('#fn-eplan-complete-split input[name="eplan-short"]:checked')?.value === 'carry';
+  const carry = carrying
+    ? {
+      carry: { amount: round2(parseFloat(shortBox.dataset.short) || 0), plan_date: document.getElementById('fn-eplan-short-date')?.value || '' },
+      planned: Object.fromEntries(ctx.installments.map((i) => [i.date, i.amount])),
+    }
+    : {};
+  const result = await postFnMutation(action, {
+    apartment_id: portalState.access?.activeApartmentId,
+    recurring_id: ctx.id,
+    transaction_id: ctx.transaction.id,
+    allocations,
+    ...carry,
+  });
+  if (result.recurring) applyRecurringLocally(result.recurring);
+  const pick = completeLinkCtx;
+  if (pick?.transaction) {
+    try {
+      await attachBillToPayment(pick.transaction, pick.bill, {
+        recurringId: pick.id,
+        recurringDate: Object.keys(allocations).sort()[0],
+      });
+    } catch (err) {
+      alert(`Saved, but the bill could not be linked: ${err?.message || err}`);
+    }
+  }
+  closeCompleteLinkModal();
+  closeDetail();
+  await renderExpensePlanPage();
 };
 
 /**
@@ -1581,9 +2018,106 @@ const submitCompleteLink = async (transactionId) => {
     });
     if (result.recurring) applyRecurringLocally(result.recurring);
   }
+  const pick = completeLinkCtx;
+  if (transactionId && pick?.transaction) {
+    try {
+      await attachBillToPayment(pick.transaction, pick.bill, {
+        recurringId: kind === 'oneoff' ? null : id,
+        recurringDate: kind === 'oneoff' ? null : planDate,
+        oneOffId: kind === 'oneoff' ? id : null,
+      });
+    } catch (err) {
+      alert(`Saved, but the bill could not be linked: ${err?.message || err}`);
+    }
+  }
   closeCompleteLinkModal();
   closeDetail();
   await renderExpensePlanPage();
+};
+
+const selectedInstallmentsFromDetail = ({ openOnly = false } = {}) => [...document.querySelectorAll('#fn-eplan-detail-body .eplan-inst-check:checked')]
+  .filter((cb) => !openOnly || cb.dataset.open === '1')
+  .map((cb) => ({ date: cb.dataset.date, amount: parseFloat(cb.dataset.amount) || 0, index: cb.dataset.index }))
+  .sort((a, b) => a.date.localeCompare(b.date));
+
+const paymentLabel = (txn, id) => {
+  if (!txn) return `Ledger payment · id ${String(id).slice(0, 8)}…`;
+  const cat = categoryDisplayLabel(txn.cat) || txn.cat || '—';
+  const vendor = txn.vendor_name ? ` · ${txn.vendor_name}` : '';
+  return `${fmtDate(txn.date)} · ${txn.wallet || 'BANK'} · ${cat} · ${formatMoney(Math.abs(parseFloat(txn.amount) || 0))}${vendor}`;
+};
+
+const ledgerFetchTried = new Set();
+
+/** One panel for the row-specific details: the checked installments' payments and amounts, plus the viewed installment's dates. */
+const renderSelectionPanel = (root, args) => {
+  const { tmpl, focus, installmentLabel, totalLabel } = args;
+  const panel = root.querySelector('#fn-eplan-sel-panel');
+  if (!panel || !tmpl) return;
+  const sched = new Map(installmentSchedule(tmpl).map((s) => [s.iso, s]));
+  const links = tmpl.occurrence_links && typeof tmpl.occurrence_links === 'object' ? tmpl.occurrence_links : {};
+  const checked = [...root.querySelectorAll('.eplan-inst-check:checked')].map((cb) => cb.dataset.date).sort();
+  const sum = (dates, key) => round2(dates.reduce((s, d) => s + (sched.get(d)?.[key] || 0), 0));
+  const payIds = [...new Set(checked.map((d) => links[d]).filter(Boolean).map(String))];
+  const missing = payIds.filter((id) => !findLedgerTxn(id) && !ledgerFetchTried.has(id));
+  if (missing.length) {
+    missing.forEach((id) => ledgerFetchTried.add(id));
+    void Promise.all(missing.map((id) => fetchLedgerTxnById(id).catch(() => null)))
+      .then(() => renderSelectionPanel(root, args));
+  }
+  const payments = payIds.map((id) => {
+    const covers = Object.keys(links).filter((d) => String(links[d]) === id).sort();
+    const coverIdx = covers.map((d) => `#${(sched.get(d)?.index ?? 0) + 1}`).join(', ');
+    return `<div class="eplan-sel__pay">
+      <button type="button" class="fdoc-chip__open" data-eplan-open-ledger="${esc(id)}" title="View ledger entry">${esc(paymentLabel(findLedgerTxn(id), id))}</button>
+      <div class="eplan-sel__meta">${covers.length > 1 ? 'Paid together' : 'Paid'} · covers ${esc(coverIdx)} · planned ${formatMoney(sum(covers, 'planned'))} · paid ${formatMoney(sum(covers, 'paid'))}</div>
+      <div class="eplan-sel__actions" data-cap="accounts.plan_edit">
+        <button type="button" class="btn btn-outline btn--small" data-eplan-regroup="${esc(`${tmpl.id}|${id}`)}">
+          <i class="fa-solid fa-link" aria-hidden="true"></i> Change ledger payment
+        </button>
+        <button type="button" class="btn btn-outline btn--small btn--danger" data-eplan-unlink="${esc(`${tmpl.id}|${covers[0]}`)}">
+          <i class="fa-solid fa-link-slash" aria-hidden="true"></i> Unlink payment
+        </button>
+      </div>
+    </div>`;
+  }).join('');
+  const unlinkedN = checked.filter((d) => !links[d]).length;
+  const focusIso = String(focus?.plan_date || '').slice(0, 10);
+  const focusSched = sched.get(focusIso);
+  panel.innerHTML = `
+    <div class="eplan-sel__head">
+      <span class="eplan-sel__count">${checked.length ? `${checked.length} selected` : 'Select installments to see their payments'}</span>
+      ${checked.length ? `<span>Planned <strong>${formatMoney(sum(checked, 'planned'))}</strong> · Paid <strong>${formatMoney(sum(checked, 'paid'))}</strong></span>` : ''}
+    </div>
+    ${payments}
+    ${checked.length && unlinkedN ? `<div class="eplan-sel__meta">${unlinkedN} selected with no ledger payment</div>` : ''}
+    <dl class="eplan-dl eplan-dl--meta-only eplan-sel__dates">
+      <div><dt>Installment</dt><dd>${esc(installmentLabel)}${focusSched ? ` · planned ${formatMoney(focusSched.planned)}` : ''}${esc(totalLabel)}</dd></div>
+      <div><dt>Planned for</dt><dd>${esc(fmtDate(focus?.plan_date))}</dd></div>
+      <div><dt>Due by</dt><dd>${esc(fmtDate(focus?.due_date || focus?.plan_date))}</dd></div>
+      <div><dt>Starts</dt><dd>${esc(fmtDate(focus?.start_date || tmpl.start_date))}</dd></div>
+      <div><dt>Ends</dt><dd>${esc(focus?.end_date || tmpl.end_date ? fmtDate(focus?.end_date || tmpl.end_date) : 'Ongoing')}</dd></div>
+    </dl>`;
+};
+
+/** Action buttons follow the checkbox selection: open rows complete, linked rows unlink. */
+const syncSelectedInstallmentsButton = (root) => {
+  const checked = [...root.querySelectorAll('.eplan-inst-check:checked')];
+  const openN = checked.filter((cb) => cb.dataset.open === '1').length;
+  const closedN = checked.length - openN;
+  const linkedN = checked.filter((cb) => cb.dataset.open !== '1' && cb.dataset.linked === '1').length;
+  const completeBtn = root.querySelector('[data-eplan-complete-occ]');
+  if (completeBtn) {
+    completeBtn.disabled = openN === 0;
+    const label = completeBtn.querySelector('[data-label]');
+    if (label) label.textContent = openN > 1 ? `Mark ${openN} complete` : 'Mark complete';
+  }
+  const unlinkBtn = root.querySelector('[data-eplan-unlink-selected]');
+  if (unlinkBtn) {
+    unlinkBtn.disabled = closedN === 0;
+    const label = unlinkBtn.querySelector('[data-label]');
+    if (label) label.textContent = linkedN ? (linkedN > 1 ? `Unlink ${linkedN}` : 'Unlink payment') : (closedN > 1 ? `Reopen ${closedN}` : 'Reopen');
+  }
 };
 
 const showDetail = async (row) => {
@@ -1613,7 +2147,8 @@ const showDetail = async (row) => {
         <div class="eplan-dl__block"><dt>What’s it for</dt><dd>${esc(row.description || row.notes || row.title || '—')}</dd></div>
         <div class="eplan-dl__block"><dt>Category</dt><dd>${esc(categoryDisplayLabel(row.cat) || row.cat || '—')}</dd></div>
         <div class="eplan-dl__block"><dt>Vendor</dt><dd>${esc(row.vendor_name || '—')}</dd></div>
-        <div class="eplan-dl__block"><dt>Amount</dt><dd>${formatMoney(row.amount)}</dd></div>
+        <div class="eplan-dl__block"><dt>Planned</dt><dd>${formatMoney(stored.planned_amount ?? row.amount)}</dd></div>
+        <div class="eplan-dl__block"><dt>Paid</dt><dd>${done && (stored.planned_amount != null || txnId) ? formatMoney(row.amount) : '<span class="muted">—</span>'}</dd></div>
         ${linkedLedgerBlock(txnId)}
         ${linkedFinanceDocBlock(financeDocId)}
         ${attachDetailBlock(attachmentsOf(stored))}
@@ -1696,7 +2231,6 @@ const showDetail = async (row) => {
   const links = tmpl?.occurrence_links && typeof tmpl.occurrence_links === 'object' ? tmpl.occurrence_links : {};
   const docLinks = tmpl?.occurrence_finance_docs && typeof tmpl.occurrence_finance_docs === 'object' ? tmpl.occurrence_finance_docs : {};
   const occAmounts = tmpl?.occurrence_amounts && typeof tmpl.occurrence_amounts === 'object' ? tmpl.occurrence_amounts : {};
-  const periodAmountsArr = parsePeriodAmounts(tmpl?.period_amounts) || [];
   const allDates = tmpl
     ? listOccurrenceDates({
       startDate: String(tmpl.start_date || '').slice(0, 10),
@@ -1716,25 +2250,30 @@ const showDetail = async (row) => {
   const todayIso = todayISO();
   const instRows = instIdxs.map((i) => {
     const iso = allDates[i];
-    const amt = occAmounts[iso] != null
-      ? round2(occAmounts[iso])
-      : (periodAmountsArr[i] != null ? periodAmountsArr[i]
-        : round2(parseFloat(tmpl?.amount) || 0));
+    const planned = plannedAmountForIdx(tmpl, i);
+    const paid = occAmounts[iso] != null ? round2(occAmounts[iso]) : null;
     const isDone = completedSet.has(iso);
     const isCurrent = iso === String(row.plan_date).slice(0, 10);
     const overdue = !isDone && iso < todayIso;
     const status = isDone ? 'Done' : (overdue ? 'Overdue' : 'Open');
     const chips = [
-      links[iso] ? 'linked' : '',
+      links[iso] ? `<button type="button" class="fdoc-chip__open" data-eplan-open-ledger="${esc(links[iso])}" title="View ledger payment">linked</button>` : '',
       docLinks[iso] ? 'doc' : '',
     ].filter(Boolean);
     return `<tr class="eplan-inst-row${isCurrent ? ' eplan-inst-row--current' : ''}${isDone ? ' eplan-inst-row--done' : ''}">
-      <td class="eplan-inst-row__idx">#${i + 1}</td>
+      <td class="eplan-inst-row__idx">${row.recurring_id ? `<input type="checkbox" class="eplan-inst-check" data-date="${esc(iso)}" data-amount="${planned}" data-index="${i + 1}" data-open="${isDone ? '' : '1'}" data-linked="${links[iso] ? '1' : ''}" aria-label="Select installment #${i + 1}"${iso === String(row.plan_date).slice(0, 10) ? ' checked' : ''} />` : ''}#${i + 1}</td>
       <td class="eplan-inst-row__date">${esc(fmtDate(iso))}</td>
-      <td class="eplan-inst-row__amt">${formatMoney(amt)}</td>
-      <td class="eplan-inst-row__status">${isDone ? '✓ ' : ''}${status}${chips.length ? ` · ${chips.join(' · ')}` : ''}</td>
+      <td class="eplan-inst-row__amt">${formatMoney(planned)}</td>
+      <td class="eplan-inst-row__amt">${paid != null ? formatMoney(paid) : (isDone ? formatMoney(planned) : '<span class="muted">—</span>')}</td>
+      <td class="eplan-inst-row__status">${isDone ? '✓ ' : ''}${status}${chips.length ? ` · ${chips.join(' · ')}` : ''}${links[iso] && row.recurring_id ? ` <button type="button" class="btn btn-outline btn--small btn--danger eplan-inst-unlink" data-cap="accounts.plan_edit" data-eplan-unlink="${esc(`${row.recurring_id}|${iso}`)}">Unlink</button>` : ''}</td>
     </tr>`;
   }).join('');
+
+  const totalPlanned = round2(instIdxs.reduce((s, i) => s + plannedAmountForIdx(tmpl, i), 0));
+  const totalPaid = round2(instIdxs.reduce((s, i) => {
+    const iso = allDates[i];
+    return s + (occAmounts[iso] != null ? round2(occAmounts[iso]) : (completedSet.has(iso) ? plannedAmountForIdx(tmpl, i) : 0));
+  }, 0));
 
   openDetailModal(row.title || 'Recurring');
   body.innerHTML = `
@@ -1745,24 +2284,32 @@ const showDetail = async (row) => {
       </div>
       <span class="eplan-badge ${statusCls}">${statusLabel}</span>
     </div>
-    <div class="eplan-inst-strip">
-      <span class="eplan-inst-strip__tag">${esc(installmentLabel)}</span>
-      <span class="eplan-inst-strip__amt">${formatMoney(row.amount)}${esc(totalLabel)}</span>
-    </div>
     <table class="eplan-inst-list">
-      <thead><tr><th>#</th><th>Date</th><th>Amount</th><th>Status</th></tr></thead>
+      <thead><tr><th>#</th><th>Date</th><th>Planned</th><th>Paid</th><th>Status</th></tr></thead>
       <tbody>${instRows}</tbody>
+      <tfoot>
+        <tr class="eplan-inst-total">
+          <td></td><td>Total</td>
+          <td class="eplan-inst-row__amt">${formatMoney(totalPlanned)}</td>
+          <td class="eplan-inst-row__amt">${formatMoney(totalPaid)}</td>
+          <td></td>
+        </tr>
+      </tfoot>
     </table>
+    <div id="fn-eplan-sel-panel" class="eplan-sel"></div>
+    ${row.recurring_id
+      ? `<div class="eplan-detail__actions eplan-inst-actions" data-cap="accounts.plan_edit">
+          <button type="button" class="btn btn-outline btn--small" data-eplan-complete-occ="${esc(row.recurring_id)}">
+            <i class="fa-solid fa-check" aria-hidden="true"></i> <span data-label>Mark complete</span>
+          </button>
+          <button type="button" class="btn btn-outline btn--small btn--danger" data-eplan-unlink-selected="${esc(row.recurring_id)}">
+            <i class="fa-solid fa-link-slash" aria-hidden="true"></i> <span data-label>Unlink payment</span>
+          </button>
+        </div>`
+      : ''}
     ${attachDocsSection(attachmentsOf(tmpl))}
     <dl class="eplan-dl eplan-dl--meta-only">
-      ${linkedLedgerBlock(txnId)}
       ${linkedFinanceDocBlock(financeDocId)}
-      <div class="eplan-dl__meta">
-        <div><dt>Planned for</dt><dd>${esc(fmtDate(row.plan_date))}</dd></div>
-        <div><dt>Due by</dt><dd>${esc(fmtDate(row.due_date || row.plan_date))}</dd></div>
-        <div><dt>Starts</dt><dd>${esc(fmtDate(row.start_date || tmpl?.start_date))}</dd></div>
-        <div><dt>Ends</dt><dd>${esc(row.end_date || tmpl?.end_date ? fmtDate(row.end_date || tmpl.end_date) : 'Ongoing')}</dd></div>
-      </div>
     </dl>
     ${row.recurring_id
       ? detailActionsHtml({
@@ -1777,11 +2324,7 @@ const showDetail = async (row) => {
             reopenValue: `${row.recurring_id}|${row.plan_date}`,
             reopenLabel: 'Reopen this period',
           }
-          : {
-            completeAttr: 'data-eplan-complete-occ',
-            completeValue: `${row.recurring_id}|${row.plan_date}`,
-            completeLabel: 'Mark period complete',
-          }),
+          : {}),
       })
       : ''}
     ${!done && row.recurring_id
@@ -1794,22 +2337,65 @@ const showDetail = async (row) => {
           </button>
         </div>`
       : ''}
-    ${done && row.recurring_id
+    ${done && row.recurring_id && !txnId
       ? `<div class="eplan-detail__actions" data-cap="accounts.plan_edit" style="margin-top:0.5rem;">
           <button type="button" class="btn btn-outline btn--small" data-eplan-link-occ="${esc(`${row.recurring_id}|${row.plan_date}`)}">
-            <i class="fa-solid fa-link" aria-hidden="true"></i> ${txnId ? 'Change ledger link' : 'Link ledger payment'}
+            <i class="fa-solid fa-link" aria-hidden="true"></i> Link ledger payment
           </button>
         </div>`
       : ''}
   `;
+  const refreshSelection = () => {
+    syncSelectedInstallmentsButton(body);
+    renderSelectionPanel(body, { tmpl, focus: row, installmentLabel, totalLabel });
+  };
+  body.querySelectorAll('.eplan-inst-check').forEach((cb) => cb.addEventListener('change', refreshSelection));
+  refreshSelection();
   body.dataset.eplanAttSource = tmpl ? `tmpl:${tmpl.id}` : '';
   refreshCapabilityGates(body);
+};
+
+/** Synthetic occurrence row for a template: its first open installment (else the last), so the template opens the installment table. */
+const templateFocusRow = (t) => {
+  const sched = installmentSchedule(t);
+  const pick = sched.find((s) => !s.done) || sched[sched.length - 1];
+  if (!pick) return null;
+  const dueDay = t.due_day_of_month ?? t.day_of_month;
+  return {
+    source: 'recurring',
+    key: `rec:${t.id}:${pick.iso}`,
+    recurring_id: t.id,
+    plan_date: pick.iso,
+    due_date: dueIsoForPlan(pick.iso, dueDay),
+    amount: pick.planned,
+    cat: t.cat,
+    vendor_name: t.vendor_name,
+    description: t.description,
+    title: t.title || t.description,
+    cadence: t.cadence,
+    day_of_month: t.day_of_month,
+    due_day_of_month: dueDay,
+    start_date: t.start_date,
+    end_date: t.end_date,
+    term_count: t.term_count || null,
+    amount_mode: t.amount_mode || 'per_period',
+    occ_index: pick.index,
+    status: pick.done ? 'done' : 'planned',
+    transaction_id: t.occurrence_links?.[pick.iso] || null,
+    finance_document_id: t.occurrence_finance_docs?.[pick.iso] || null,
+  };
 };
 
 const showTemplateDetail = (t) => {
   const body = document.getElementById('fn-eplan-detail-body');
   if (!body || !t) return;
   selectedKey = `tmpl:${t.id}`;
+  const focus = templateFocusRow(t);
+  if (focus) {
+    void showDetail(focus);
+    selectedKey = `tmpl:${t.id}`;
+    return;
+  }
   document.querySelectorAll('.eplan-row--selected').forEach((r) => r.classList.remove('eplan-row--selected'));
   document.querySelector(`[data-eplan-recurring="${CSS.escape(t.id)}"]`)?.classList.add('eplan-row--selected');
   openDetailModal(t.title || 'Recurring template');
@@ -2634,8 +3220,20 @@ export const initExpensePlanPage = () => {
     const row = e.target.closest('[data-eplan-complete-txn]');
     if (!row) return;
     const txnId = row.getAttribute('data-eplan-complete-txn');
+    if (completeLinkCtx?.mode === 'multi' || completeLinkCtx?.kind === 'oneoff') {
+      void selectMultiTxn(txnId);
+      return;
+    }
     void withButtonBusy(row, '…', () => submitCompleteLink(txnId))
       .catch((err) => alert(err?.message || 'Could not link ledger payment.'));
+  });
+  document.getElementById('fn-eplan-complete-split-save')?.addEventListener('click', () => {
+    const btn = document.getElementById('fn-eplan-complete-split-save');
+    const run = completeLinkCtx?.mode === 'multi'
+      ? submitMultiClose
+      : () => submitCompleteLink(completeLinkCtx?.transaction?.id || null);
+    void withButtonBusy(btn, 'Saving…', run)
+      .catch((err) => alert(err?.message || 'Could not save.'));
   });
 
   document.getElementById('fn-eplan-item-save')?.addEventListener('click', () => {
@@ -2836,22 +3434,77 @@ export const initExpensePlanPage = () => {
       return;
     }
 
+    const unlink = e.target.closest('[data-eplan-unlink]');
+    if (unlink) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!canEditPlan()) {
+        alert('You do not have permission to edit the expense plan.');
+        return;
+      }
+      const [recurringId, planDate] = (unlink.getAttribute('data-eplan-unlink') || '').split('|');
+      if (!recurringId || !planDate || !confirm('Unlink this ledger payment from the closed installments? They stay marked done, and their paid amounts go back to planned.')) return;
+      void withButtonBusy(unlink, '…', async () => {
+        const result = await postFnMutation('unlinkExpensePlanOccurrences', {
+          apartment_id: portalState.access?.activeApartmentId,
+          recurring_id: recurringId,
+          plan_date: planDate,
+        });
+        if (result.recurring) applyRecurringLocally(result.recurring);
+        await renderExpensePlanPage();
+      }).catch((err) => alert(err?.message || 'Could not unlink payment.'));
+      return;
+    }
+
+    const regroup = e.target.closest('[data-eplan-regroup]');
+    if (regroup) {
+      e.preventDefault();
+      e.stopPropagation();
+      const [recurringId, txnId] = (regroup.getAttribute('data-eplan-regroup') || '').split('|');
+      void openRegroupModal(recurringId, txnId).catch((err) => alert(err?.message || 'Could not open ledger payment.'));
+      return;
+    }
+
     const completeOcc = e.target.closest('[data-eplan-complete-occ]');
     if (completeOcc) {
       e.preventDefault();
       e.stopPropagation();
-      const raw = completeOcc.getAttribute('data-eplan-complete-occ') || '';
-      const [recurringId, planDate] = raw.split('|');
-      const plan = lastTimeline.find((r) => r.recurring_id === recurringId && r.plan_date === planDate)
-        || { recurring_id: recurringId, plan_date: planDate, amount: 0, title: 'Recurring period' };
-      if (!recurringId || !planDate) return;
+      const recurringId = completeOcc.getAttribute('data-eplan-complete-occ') || '';
+      const installments = selectedInstallmentsFromDetail({ openOnly: true });
+      if (!recurringId || !installments.length) return;
       openCompleteLinkModal({
-        mode: 'complete',
+        mode: 'multi',
         kind: 'recurring',
         id: recurringId,
-        planDate,
-        plan,
+        plan: multiPlanFor(getRecurring().find((t) => t.id === recurringId), installments),
+        installments,
       });
+      return;
+    }
+
+    const unlinkSelected = e.target.closest('[data-eplan-unlink-selected]');
+    if (unlinkSelected) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!canEditPlan()) {
+        alert('You do not have permission to edit the expense plan.');
+        return;
+      }
+      const recurringId = unlinkSelected.getAttribute('data-eplan-unlink-selected') || '';
+      const planDates = [...document.querySelectorAll('#fn-eplan-detail-body .eplan-inst-check:checked')]
+        .filter((cb) => cb.dataset.open !== '1')
+        .map((cb) => cb.dataset.date);
+      if (!recurringId || !planDates.length) return;
+      if (!confirm(`Reopen ${planDates.length} selected installment(s)? Any ledger payment on them is removed, and every installment that payment covered goes back to open.`)) return;
+      void withButtonBusy(unlinkSelected, '…', async () => {
+        const result = await postFnMutation('unlinkExpensePlanOccurrences', {
+          apartment_id: portalState.access?.activeApartmentId,
+          recurring_id: recurringId,
+          plan_dates: planDates,
+        });
+        if (result.recurring) applyRecurringLocally(result.recurring);
+        await renderExpensePlanPage();
+      }).catch((err) => alert(err?.message || 'Could not unlink payment.'));
       return;
     }
 
@@ -2969,14 +3622,16 @@ export const initExpensePlanPage = () => {
           return;
         }
       }
-      const hit = lastTimeline.find((r) => r.key === pivotRow.dataset.eplanKey);
+      const pivotKeyOf = pivotRow.dataset.eplanKey;
+      const hit = lastTimeline.find((r) => r.key === pivotKeyOf) || buildTimelineAll().find((r) => r.key === pivotKeyOf);
       if (hit) showDetail(hit);
       return;
     }
 
     const row = e.target.closest('tr.eplan-row[data-eplan-key]');
     if (row && !e.target.closest('button')) {
-      const hit = lastTimeline.find((r) => r.key === row.dataset.eplanKey);
+      const key = row.dataset.eplanKey;
+      const hit = lastTimeline.find((r) => r.key === key) || buildTimelineAll().find((r) => r.key === key);
       if (hit) showDetail(hit);
       return;
     }

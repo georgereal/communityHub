@@ -92,6 +92,18 @@ const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 
 let activeBankReconTab = null;
 
+const postingBankLineIds = new Set();
+const bankLinePostingKey = (lineId) => String(lineId || '');
+const isBankLinePosting = (lineId) => postingBankLineIds.has(bankLinePostingKey(lineId));
+const getActionableUnmatchedBankLines = () => getUnmatchedBankLines().filter((line) => !isBankLinePosting(line.id));
+const markBankLinePostedLocally = (lineId, txnId) => {
+    const line = fnFinances().bankStatementLines?.find((l) => String(l.id) === bankLinePostingKey(lineId));
+    if (!line) return;
+    line.match_status = 'MATCHED';
+    line.transaction_id = txnId || line.transaction_id || null;
+    line.matched_at = line.matched_at || new Date().toISOString();
+};
+
 const BANK_RECON_TAB_PANELS = {
     import: 'fn-bank-recon-import-panel',
     passbook: 'fn-bank-recon-passbook-panel',
@@ -1276,7 +1288,7 @@ export const findLedgerMatch = (line, txns, maxDays = getDateTolerance()) => {
 };
 
 /** Best unmatched statement line for an unreconciled BANK ledger entry. */
-export const findStatementMatchForTxn = (txn, lines = getUnmatchedBankLines(), maxDays = getDateTolerance()) => {
+export const findStatementMatchForTxn = (txn, lines = getActionableUnmatchedBankLines(), maxDays = getDateTolerance()) => {
     if (!txn || (txn.wallet || '').toUpperCase() !== 'BANK') return null;
     const amt = parseFloat(txn.amount) || 0;
     let best = null;
@@ -1297,7 +1309,7 @@ export const findStatementMatchForTxn = (txn, lines = getUnmatchedBankLines(), m
 };
 
 /** Candidate statement lines for manual match (sorted by date proximity). */
-export const findStatementMatchesForTxn = (txn, lines = getUnmatchedBankLines(), maxDays = 30) => {
+export const findStatementMatchesForTxn = (txn, lines = getActionableUnmatchedBankLines(), maxDays = 30) => {
     if (!txn || (txn.wallet || '').toUpperCase() !== 'BANK') return [];
     const amt = parseFloat(txn.amount) || 0;
     return lines
@@ -1315,28 +1327,35 @@ export const findStatementMatchesForTxn = (txn, lines = getUnmatchedBankLines(),
 };
 
 export async function createLedgerFromBankLine(lineId, { nobrokerRow = null, skipMatch = false } = {}) {
+    if (isBankLinePosting(lineId)) return null;
     const line = fnFinances().bankStatementLines?.find((l) => l.id === lineId);
     if (!line || line.match_status !== 'UNMATCHED') throw new Error('Statement line is not available for import.');
 
     const la = lineAmount(line);
     if (!la) throw new Error('Statement line has no debit or credit amount.');
 
-    const result = await postFnMutation('createLedgerFromBankLineAuto', {
-        apartment_id: portalState.access?.activeApartmentId,
-        line_id: lineId,
-        nobroker_row: nobrokerRow || findNoBrokerForLine(line) || null,
-        skip_match: !!skipMatch,
-    });
-    invalidateUnmatchedBankCache({ force: true });
+    postingBankLineIds.add(bankLinePostingKey(lineId));
     try {
-        const { loadFinanceNewUnmatchedBank } = await import('./api.js');
-        await loadFinanceNewUnmatchedBank({ force: true });
-    } catch { /* ignore */ }
-    return result.txnId;
+        const result = await postFnMutation('createLedgerFromBankLineAuto', {
+            apartment_id: portalState.access?.activeApartmentId,
+            line_id: lineId,
+            nobroker_row: nobrokerRow || findNoBrokerForLine(line) || null,
+            skip_match: !!skipMatch,
+        });
+        markBankLinePostedLocally(lineId, result?.txnId);
+        invalidateUnmatchedBankCache({ force: true });
+        try {
+            const { loadFinanceNewUnmatchedBank } = await import('./api.js');
+            await loadFinanceNewUnmatchedBank({ force: true });
+        } catch { /* ignore */ }
+        return result.txnId;
+    } finally {
+        postingBankLineIds.delete(bankLinePostingKey(lineId));
+    }
 }
 
 export async function autoMatchByDateAndAmount({ maxDaysDiff = getDateTolerance() } = {}) {
-    const lines = [...getUnmatchedBankLines()].sort((a, b) =>
+    const lines = [...getActionableUnmatchedBankLines()].sort((a, b) =>
         (a.line_date || '').localeCompare(b.line_date || ''),
     );
     let txns = getUnmatchedLedgerTxns();
@@ -1362,7 +1381,7 @@ export async function autoCreateFromUnmatchedLines({
     maxDaysDiff = getDateTolerance(),
     includeDebits = true,
 } = {}) {
-    const lines = [...getUnmatchedBankLines()].sort((a, b) =>
+    const lines = [...getActionableUnmatchedBankLines()].sort((a, b) =>
         (a.line_date || '').localeCompare(b.line_date || ''),
     );
     let created = 0;
@@ -1410,7 +1429,7 @@ export async function reconcileBankWithNoBroker({
 } = {}) {
     if (!nobrokerDumpLines.length) throw new Error('Upload a NoBroker payment dump first.');
 
-    const lines = getUnmatchedBankLines().filter((l) => parseFloat(l.credit || 0) > 0.001);
+    const lines = getActionableUnmatchedBankLines().filter((l) => parseFloat(l.credit || 0) > 0.001);
     let txns = getUnmatchedLedgerTxns();
     let matchedLedger = 0;
     let created = 0;
@@ -1768,7 +1787,7 @@ export async function createTxnFromBankLine(lineId, { cat, sub_category, vendor_
     if (!isIncome && !sub_category) throw new Error('Enter sub-category for expenses.');
     if (!isIncome && !vendor_name) throw new Error('Enter vendor name for expenses.');
 
-    await postFnMutation('createTxnFromBankLine', {
+    return postFnMutation('createTxnFromBankLine', {
         line_id: lineId,
         cat,
         sub_category,
@@ -1778,8 +1797,15 @@ export async function createTxnFromBankLine(lineId, { cat, sub_category, vendor_
 }
 
 export async function createTxnsFromBankLines(rows = []) {
+    const seen = new Set();
     const clean = (rows || [])
         .filter((r) => r?.line_id && r?.cat)
+        .filter((r) => {
+            const key = String(r.line_id);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        })
         .map((r) => ({
             line_id: r.line_id,
             cat: r.cat,
@@ -2519,7 +2545,7 @@ const renderLedgerTable = (ledgerTxns) => {
         return '<p class="maintenance-dues-empty">All bank ledger transactions are matched.</p>';
     }
 
-    const unmatchedLines = getUnmatchedBankLines();
+    const unmatchedLines = getActionableUnmatchedBankLines();
     const tol = getDateTolerance();
 
     if (!filtered.length) {
@@ -2822,10 +2848,17 @@ const collectPostableRows = (root, { selectedOnly = false } = {}) => {
         ? new Set([...root.querySelectorAll('.bank-recon-row-check:checked')].map((c) => c.dataset.line))
         : null;
     const postable = [];
+    const seen = new Set();
     for (const row of rows) {
-        if (selectedOnly && !selectedIds.has(row.dataset.lineId)) continue;
+        const lineId = row.dataset.lineId;
+        if (!lineId || seen.has(lineId) || isBankLinePosting(lineId)) continue;
+        if (row.classList.contains('bank-recon-table__row--busy')) continue;
+        if (selectedOnly && !selectedIds.has(lineId)) continue;
         normalizeClassifyStatesForPost(row);
-        if (rowClassifyReady(row, { allowCustom: true })) postable.push(row);
+        if (rowClassifyReady(row, { allowCustom: true })) {
+            seen.add(lineId);
+            postable.push(row);
+        }
     }
     return postable;
 };
@@ -2841,13 +2874,39 @@ const bulkPostClassifiedRows = async ({ root, selectedOnly = false } = {}) => {
         vendor_name: row.querySelector('.bank-recon-vendor-input')?.value?.trim() || null,
         exclude_from_reports: row.querySelector('.bank-recon-exclude-reports-input')?.checked === true,
     }));
+    const lineIds = rows.map((row) => row.line_id);
 
-    const result = await createTxnsFromBankLines(rows);
+    lineIds.forEach((lineId) => postingBankLineIds.add(bankLinePostingKey(lineId)));
+    postable.forEach((row) => setRowBusy(row, true, 'Posting…'));
+
+    let result;
+    try {
+        result = await createTxnsFromBankLines(rows);
+    } catch (err) {
+        lineIds.forEach((lineId) => postingBankLineIds.delete(bankLinePostingKey(lineId)));
+        if (postable.some((row) => !row.isConnected)) {
+            renderBankReconciliation();
+        } else {
+            postable.forEach((row) => setRowBusy(row, false));
+        }
+        throw err;
+    }
+
+    const successful = new Set((result?.results || []).filter((r) => r?.ok).map((r) => String(r.line_id)));
+    if (!successful.size && result?.posted) rows.forEach((row) => successful.add(String(row.line_id)));
+    for (const row of rows) {
+        if (!successful.has(String(row.line_id))) continue;
+        const resultRow = (result?.results || []).find((r) => String(r.line_id) === String(row.line_id));
+        markBankLinePostedLocally(row.line_id, resultRow?.txnId);
+    }
+    lineIds.forEach((lineId) => postingBankLineIds.delete(bankLinePostingKey(lineId)));
+
     if (result?.posted) {
         renderBankReconciliation();
         window.renderCashLedger?.();
         window.processFinances?.();
     } else {
+        postable.forEach((row) => setRowBusy(row, false));
         syncBulkPostUi();
     }
     return { posted: result?.posted || 0, failed: result?.failed || 0 };
@@ -3183,7 +3242,7 @@ const openSaveRuleFromRow = (row) => {
 };
 
 const tryAutoPostFromRow = async (row, lineId, { allowCustom = false, skipRender = false } = {}) => {
-    if (!row || row.classList.contains('bank-recon-table__row--busy')) return;
+    if (!row || row.classList.contains('bank-recon-table__row--busy') || isBankLinePosting(lineId)) return;
     const matchSel = row.querySelector('.bank-match-select');
     if (matchSel?.value) return;
 
@@ -3194,18 +3253,24 @@ const tryAutoPostFromRow = async (row, lineId, { allowCustom = false, skipRender
     const exclude_from_reports = row.querySelector('.bank-recon-exclude-reports-input')?.checked === true;
     if (!rowClassifyReady(row, { allowCustom })) return;
 
+    postingBankLineIds.add(bankLinePostingKey(lineId));
     setRowBusy(row, true, 'Posting…');
     try {
-        await createTxnFromBankLine(lineId, { cat, sub_category, vendor_name, exclude_from_reports });
+        const result = await createTxnFromBankLine(lineId, { cat, sub_category, vendor_name, exclude_from_reports });
+        markBankLinePostedLocally(lineId, result?.txnId);
+        postingBankLineIds.delete(bankLinePostingKey(lineId));
         if (!skipRender) {
             renderBankReconciliation();
             window.renderCashLedger?.();
             window.processFinances?.();
         } else {
-            setRowBusy(row, false);
+            row.remove();
         }
+        return result;
     } catch (err) {
-        setRowBusy(row, false);
+        postingBankLineIds.delete(bankLinePostingKey(lineId));
+        if (row.isConnected) setRowBusy(row, false);
+        else renderBankReconciliation();
         alert(err?.message || 'Could not post transaction.');
         throw err;
     }
@@ -3536,7 +3601,7 @@ export const renderBankReconciliation = () => {
 
     const annotated = annotateStatementLineBalances();
     const lines = fnFinances().bankStatementLines || [];
-    const unmatchedRaw = annotated.filter((l) => l.match_status === 'UNMATCHED');
+    const unmatchedRaw = annotated.filter((l) => l.match_status === 'UNMATCHED' && !isBankLinePosting(l.id));
     const matched = annotated.filter((l) => l.match_status === 'MATCHED');
     const ignored = annotated.filter((l) => l.match_status === 'IGNORED');
     const snap = getWorkReconSnapshot(unmatchedRaw);
