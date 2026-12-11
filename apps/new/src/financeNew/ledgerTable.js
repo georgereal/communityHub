@@ -184,6 +184,9 @@ const collectLedgerAttachments = (txn, graph = buildLedgerAttachmentGraph()) => 
         });
     };
     pushAll(directLedgerAttachments(txn));
+    // Server-pooled voucher attachments — the ledger MPA never loads vouchers,
+    // so ledgerList enriches each row with its linked bills' files directly.
+    pushAll(txn.linked_attachments);
     includedDocs.forEach((doc) => pushAll(attachmentsOfRecord(doc)));
     includedPlans.forEach((record) => pushAll(attachmentsOfRecord(record)));
     return out;

@@ -22,6 +22,77 @@ function monthBounds(year, month) {
     return { start, end };
 }
 
+const MONTH_TOKENS = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+    apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+    aug: 8, august: 8, sep: 9, sept: 9, september: 9,
+    oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+const pad2 = (n) => String(Number(n)).padStart(2, '0');
+
+/** ISO `yyyy-mm-dd` / `yyyy/mm/dd`, or day-first `dd-mm-yyyy` / `dd/mm/yyyy`. */
+const parseIsoLikeDate = (tok) => {
+    let m = tok.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (m) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+    m = tok.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (m) return `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+    return null;
+};
+
+const nextDayISO = (iso) => {
+    const d = new Date(`${iso}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+};
+
+/**
+ * One date-ish search term → range bounds. Handles exact dates, month names
+ * with optional year ("nov", "nov 2026", "november 26"), bare years ("2026").
+ * Returns { gte, lt } (lt exclusive) or { anyYearMonth } for year-less months.
+ */
+const dateTermBounds = (term) => {
+    const t = String(term || '').trim().toLowerCase();
+    if (!t) return null;
+    const iso = parseIsoLikeDate(t);
+    if (iso) return { gte: iso, lt: nextDayISO(iso) };
+    if (/^\d{4}$/.test(t)) return { gte: `${t}-01-01`, lt: `${Number(t) + 1}-01-01` };
+    const mm = t.match(/^([a-z]+)(?:[\s,]+(\d{2,4}))?$/);
+    if (mm && MONTH_TOKENS[mm[1]]) {
+        const month = MONTH_TOKENS[mm[1]];
+        if (!mm[2]) return { anyYearMonth: month };
+        let year = Number(mm[2]);
+        if (year < 100) year += 2000;
+        return month === 12
+            ? { gte: `${year}-12-01`, lt: `${year + 1}-01-01` }
+            : { gte: `${year}-${pad2(month)}-01`, lt: `${year}-${pad2(month + 1)}-01` };
+    }
+    return null;
+};
+
+/**
+ * Date clauses for the free-text ledger search — unioned with the text match,
+ * so "nov" finds both November entries and descriptions containing the text.
+ * Ranges: "01-11-2026 to 30-11-2026" or "2026-11-01..2026-11-30".
+ */
+function parseLedgerDateQuery(q) {
+    const s = String(q || '').trim();
+    if (!s) return [];
+    const parts = s.split(/\s+to\s+|\.\./i).map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 2) {
+        const a = dateTermBounds(parts[0]);
+        const b = dateTermBounds(parts[1]);
+        if (a?.gte && b?.lt) return [{ date: { $gte: a.gte, $lt: b.lt } }];
+        return [];
+    }
+    const single = dateTermBounds(s);
+    if (!single) return [];
+    if (single.anyYearMonth) {
+        return [{ date: { $regex: `^\\d{4}-${pad2(single.anyYearMonth)}-` } }];
+    }
+    return [{ date: { $gte: single.gte, $lt: single.lt } }];
+}
+
 /**
  * Build Mongo filter for paginated ledger list / export.
  * @param {string} apartmentId
@@ -186,7 +257,18 @@ export function buildLedgerListFilter(apartmentId, body = {}) {
 
     const q = String(body.q || '').trim();
     if (q) {
-        const re = { $regex: escapeRe(q), $options: 'i' };
+        // Search understands three shapes beyond plain substring text:
+        //  * wildcards — `*` / `?` become regex wildcards ("bes*dd")
+        //  * month names — "nov", "november 2026", "nov 26" match entry dates
+        //  * explicit dates / ranges — "2026-11-13", "13-11-2026",
+        //    "01-11-2026 to 30-11-2026" (also ".."), ISO or dd-mm-yyyy.
+        // Dates are ISO strings, so prefix regexes and lexicographic range
+        // comparisons are correct. All of these union with the text match.
+        const hasWildcard = /[*?]/.test(q);
+        const regexSrc = hasWildcard
+            ? escapeRe(q).replace(/\\\*/g, '.*').replace(/\\\?/g, '.')
+            : escapeRe(q);
+        const re = { $regex: regexSrc, $options: 'i' };
         const textOr = [
             { description: re },
             { vendor_name: re },
@@ -196,6 +278,7 @@ export function buildLedgerListFilter(apartmentId, body = {}) {
             { cat: re },
             { wallet: re },
         ];
+        parseLedgerDateQuery(q).forEach((clause) => textOr.push(clause));
         // Numeric queries also match amount substring ("81" → 81500).
         const amtQ = q.replace(/[^\d.]/g, '');
         if (amtQ) {
@@ -481,6 +564,42 @@ export async function loadLedgerPage(db, apartmentId, body = {}) {
         } catch (err) {
             console.warn('[finance/ledger] live balance overlay failed:', err?.message || err);
         }
+    }
+
+    // Pool attachments of linked vouchers onto each row. The ledger MPA never
+    // loads the vouchers collection client-side, so the attachment graph there
+    // has nothing to traverse — this enrichment is what makes the paperclip
+    // count and the files viewer work on ledger rows (PATTERNS.md §19).
+    const pageTxnIds = [...new Set(entries.map((t) => String(t.id || t._id || '')).filter(Boolean))];
+    if (pageTxnIds.length) {
+        const linkedDocs = await db.collection('vouchers').find({
+            ...aptFilter(apartmentId),
+            transaction_id: { $in: pageTxnIds },
+            status: { $ne: 'void' },
+        }).project({ transaction_id: 1, attachment_urls: 1 }).toArray();
+        const attachKeyOf = (entry) => {
+            if (!entry) return null;
+            if (typeof entry === 'object' && entry.key) return String(entry.key).replace(/^r2:/, '');
+            if (typeof entry === 'string') return entry.replace(/^r2:/, '');
+            return null;
+        };
+        const byTxn = new Map();
+        linkedDocs.forEach((doc) => {
+            const key = String(doc.transaction_id || '');
+            if (!key) return;
+            if (!byTxn.has(key)) byTxn.set(key, { entries: [], seen: new Set() });
+            const bucket = byTxn.get(key);
+            (doc.attachment_urls || []).forEach((entry) => {
+                const k = attachKeyOf(entry);
+                if (k && bucket.seen.has(k)) return;
+                if (k) bucket.seen.add(k);
+                bucket.entries.push(entry);
+            });
+        });
+        entries.forEach((t) => {
+            const pooled = byTxn.get(String(t.id || t._id || ''));
+            if (pooled?.entries.length) t.linked_attachments = pooled.entries;
+        });
     }
 
     return {

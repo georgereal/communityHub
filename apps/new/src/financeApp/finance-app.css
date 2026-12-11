@@ -4800,3 +4800,39 @@ html[data-finance-app="1"] .expense-attach-card__linked {
 }
 html[data-finance-app="1"] .expense-attach-card--linked { opacity: 0.92; }
 html[data-finance-app="1"] .expense-attach-card--linked .expense-attach-card__thumb { outline: 1.5px dashed #c4b5fd; outline-offset: -1.5px; }
+
+/* Search syntax help — wider tip + keep it inside the viewport on the toolbar. */
+.fa-info-tip--wide {
+  max-width: min(26rem, calc(100vw - 2rem));
+  line-height: 1.55;
+}
+
+.fa-info-tip--wide code {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 4px;
+  padding: 0 0.3rem;
+  font-size: 0.68rem;
+}
+
+.ledger-search-help {
+  margin-left: 0.15rem;
+}
+
+/* Link-picker search — input + syntax-help icon on one row. */
+.fdoc-link-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.fdoc-link-search-wrap input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Info tips on right-edge anchors (modals, toolbar ends) — open right-aligned
+   so they don't overflow the container. */
+.fa-info-tip--right {
+  left: auto;
+  right: 0;
+}

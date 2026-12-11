@@ -90,7 +90,22 @@ const sortLabels = (kind) => {
     return { asc: 'Sort A → Z', desc: 'Sort Z → A' };
 };
 
-const renderFilterBody = (kind, draft) => {
+const renderFilterBody = (kind, draft, choices = null) => {
+    if (kind === 'choice' && Array.isArray(choices)) {
+        const current = typeof draft === 'string' ? draft : '';
+        const options = choices.map((c) =>
+            `<option value="${esc(c.value)}"${current === c.value ? ' selected' : ''}>${esc(c.label)}</option>`,
+        ).join('');
+        return `
+      <div class="ledger-excel-col-menu__filter">
+        <label class="ledger-excel-col-menu__label" for="ledger-excel-col-filter-input">Show</label>
+        <select id="ledger-excel-col-filter-input" class="ledger-excel-col-menu__select" data-field="choice" aria-label="Filter value">
+          <option value=""${!current ? ' selected' : ''}>Any</option>
+          ${options}
+        </select>
+        <button type="button" class="btn btn-primary btn--small ledger-excel-col-menu__apply" data-action="apply">Filter</button>
+      </div>`;
+    }
     if (kind === 'number') {
         const spec = (draft && draft.kind === 'number')
             ? draft
@@ -146,6 +161,8 @@ const collectFilterValue = (menu, kind) => {
     return menu.querySelector('#ledger-excel-col-filter-input')?.value || '';
 };
 
+/** Blank choice means "Any" — the apply path treats it as clearing the filter. */
+
 /**
  * @param {object} deps
  * @param {string} deps.menuId — unique menu element id per table.
@@ -169,6 +186,8 @@ export function createExcelColFilter(deps = {}) {
     const SORTABLE = deps.sortableKeys || new Set();
     const NUMBER_KEYS = deps.numberKeys || new Set();
     const PASSBOOK_KEYS = deps.passbookKeys || new Set();
+    // filterKey → [{ value, label }] — renders the menu as a value pick-list.
+    const CHOICE_KEYS = deps.choiceKeys || {};
 
     let outsideWired = false;
     const closeMenu = () => document.getElementById(MENU_ID)?.remove();
@@ -226,7 +245,7 @@ export function createExcelColFilter(deps = {}) {
         data-ledger-filter-key="${esc(filterKey)}"
         data-ledger-sort-field="${sortField ? esc(sortField) : ''}"
         data-can-sort="${sortField ? '1' : '0'}"
-        data-filter-kind="${numeric ? (PASSBOOK_KEYS.has(filterKey) ? 'passbook' : 'number') : 'text'}"
+        data-filter-kind="${CHOICE_KEYS[filterKey] ? 'choice' : numeric ? (PASSBOOK_KEYS.has(filterKey) ? 'passbook' : 'number') : 'text'}"
         aria-label="Filter ${esc(label)}"
         title="Filter / sort"
       >
@@ -268,7 +287,7 @@ export function createExcelColFilter(deps = {}) {
         </button>
         <div class="ledger-excel-col-menu__divider" role="separator"></div>
       ` : ''}
-      ${renderFilterBody(kind, draft)}
+      ${renderFilterBody(kind, draft, CHOICE_KEYS[filterKey] || null)}
       ${showClear ? `
         <div class="ledger-excel-col-menu__divider" role="separator"></div>
         <button type="button" class="ledger-excel-col-menu__item" data-action="clear" role="menuitem">Clear</button>
@@ -290,7 +309,9 @@ export function createExcelColFilter(deps = {}) {
         const apply = () => {
             const value = collectFilterValue(menu, kind);
             if (deps.beforeApply?.(filterKey, value, refresh)) return;
-            deps.setFilter(filterKey, value);
+            // Choice pick-list: blank means "Any" — clear instead of filtering empty.
+            if (kind === 'choice' && !value) deps.clearFilter(filterKey);
+            else deps.setFilter(filterKey, value);
             refresh(true);
         };
 

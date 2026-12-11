@@ -50,8 +50,23 @@
                   data-lpignore="true"
                   data-1p-ignore
                   data-form-type="other"
-                  placeholder="Search description, vendor…"
+                  placeholder="Search — text, bes*com, nov 2026, 13-11-2026, ranges with to…"
+                  title="Text matches description, vendor, category, amount. Wildcards: * and ?. Dates: month names (nov, november 2026), exact dates (2026-11-13 or 13-11-2026), ranges (01-11-2026 to 30-11-2026)."
                 />
+                <span class="fa-info-anchor ledger-search-help">
+                  <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-ledger-search-tip" title="Search syntax help">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span class="sr-only">Search syntax help</span>
+                  </button>
+                  <span class="fa-info-tip fa-info-tip--wide fa-info-tip--right" id="fn-ledger-search-tip" hidden role="tooltip"><strong>Search syntax</strong><br />
+                    • <strong>Plain text</strong> — matches description, vendor, category, reference &amp; amount: <code>bescom</code><br />
+                    • <strong>Wildcards</strong> — <code>*</code> any run, <code>?</code> one letter: <code>bes*com</code>, <code>ch?que</code><br />
+                    • <strong>Month</strong> — <code>nov</code> (any year), <code>nov 2026</code>, <code>november 26</code><br />
+                    • <strong>Year</strong> — <code>2026</code><br />
+                    • <strong>Exact day</strong> — <code>2026-11-13</code> or <code>13-11-2026</code><br />
+                    • <strong>Range</strong> — <code>01-11-2026 to 30-11-2026</code> or <code>nov 2026 to dec 2026</code><br />
+                    Date matches combine with text matches — one box does both.</span>
+                </span>
               </form>
               <select id="fn-ledger-cat-filter" class="expense-combobox ledger-toolbar__select" aria-label="Filter by category" title="Filter by category">
                 <option value="">All categories</option>

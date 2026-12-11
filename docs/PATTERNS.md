@@ -735,6 +735,17 @@ once per table paint (`buildLedgerAttachmentGraph`) and expands it per row
 gallery; do not reintroduce per-row attachment scans that walk every document
 for every ledger row.
 
+**Server-side pooling.** The ledger MPA never loads the vouchers collection
+(`loadAccountsLedger` fetches only ledger + bank packs), so the client graph
+has no bill legs to traverse there. `financeMongo/services/ledgerList.js`
+therefore enriches each page server-side: vouchers linked to the page's txn
+ids contribute their `attachment_urls` onto the row as `linked_attachments`
+(deduped by storage key — the same file multi-attached to several bills of one
+payment appears once), and `collectLedgerAttachments` merges them ahead of the
+client-graph legs. If a new voucher↔ledger link shape is introduced, the
+server enrichment must be extended in the same place or ledger rows will
+silently lose their files.
+
 ---
 
 ## 20. MPA page loads — no auth preflight, boot raced with data packs
@@ -880,12 +891,20 @@ derived from up to three sources, and both the wallet-column display
    txn up in `fnFinances().txns`.
 
 Precedence: `payment_mode` → notes-derived mode → linked ledger wallet → `—`.
+The linked-ledger clause applies only when the voucher carries **no**
+overriding evidence (no stamped `payment_mode`, no payment notes) — otherwise
+a cash-noted bill linked to a bank line would leak into the Bank filter while
+displaying "Cash". Filter and column must always agree: whatever the row
+displays is what the filter matches.
 
 **Why.** Nearly all vouchers (171/176 in practice) are linked to ledger
 entries, so without flavor 3 the wallet filter and column are empty for the
 majority of rows. Filtering Bank historically returned only the handful of
 imported rows (an August–September import batch), which looked like "only
-September has bank records".
+September has bank records". Note the data consequence: many vouchers carry
+`Payment: Cash` notes yet are linked to BANK ledger entries — per precedence
+they display/filter as Cash (the note wins), whether or not the linkage was
+correct data entry.
 
 **Where.** Server filter: `api/finance-mongo.js` `listVouchers` (`col_wallet`
 branch). Client display: `financeNew/financeDocuments.js` row renderer

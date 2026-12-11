@@ -223,36 +223,57 @@ async function listVouchers(db, apartmentId, body = {}) {
     }
 
     const colStatus = String(body.col_status || '').trim().toLowerCase();
-    if (colStatus && ['unpaid', 'paid', 'linked', 'void', 'open'].includes(colStatus)) {
+    if (colStatus === 'unlinked') {
+        // Semantic value from the status column pick-list — same negative-link
+        // query as the unlinked param (no transaction_id, status not linked/void).
+        filter.status = { $nin: ['linked', 'void'] };
+        filter.$and = filter.$and || [];
+        filter.$and.push({
+            $or: [
+                { transaction_id: { $exists: false } },
+                { transaction_id: null },
+                { transaction_id: '' },
+            ],
+        });
+    } else if (colStatus && ['unpaid', 'paid', 'linked', 'void', 'open'].includes(colStatus)) {
         filter.status = colStatus;
     }
 
     const colWallet = String(body.col_wallet || '').trim().toUpperCase();
     if (colWallet === 'CASH' || colWallet === 'BANK') {
+        // The filter must mirror the wallet-column display precedence exactly
+        // (PATTERNS.md §24): payment_mode → payment notes → linked ledger wallet.
+        // Note shapes in use: "Cheque: <no>", "Online: <ref>", "Payment: Online",
+        // "Payment: Cash", bare "cash".
+        const BANK_NOTES_RE = 'Cheque:|^Online:|Payment:\\s*Online';
+        const CASH_NOTES_RE = 'Payment:\\s*Cash|^cash$';
+        const ANY_EVIDENCE_RE = `${BANK_NOTES_RE}|${CASH_NOTES_RE}`;
+        const noStampedMode = { payment_mode: { $nin: ['BANK', 'CASH'] } };
         // Vouchers linked to ledger entries carry no payment note of their own —
-        // the wallet evidence lives on the ledger line. Resolve those first so
-        // linked bills surface under the matching wallet filter.
+        // the wallet evidence lives on the ledger line. Resolve those ids first,
+        // but only for docs with no overriding notes/stamped mode (display precedence).
         const linkedIds = await db.collection('ledger_entries').distinct('id', {
             ...aptFilter(apartmentId),
             wallet: { $regex: `^${colWallet}$`, $options: 'i' },
         });
-        const linkedTxnClause = linkedIds.length
-            ? [{ transaction_id: { $in: linkedIds.map(String) } }]
+        const linkedClause = linkedIds.length
+            ? [{
+                ...noStampedMode,
+                notes: { $not: { $regex: ANY_EVIDENCE_RE, $options: 'im' } },
+                transaction_id: { $in: linkedIds.map(String) },
+            }]
             : [];
         if (colWallet === 'BANK') {
-            // Note shapes in use: "Cheque: <no>", "Online: <ref>", "Payment: Online".
             pushOr([
                 { payment_mode: 'BANK' },
-                { notes: { $regex: 'Cheque:|^Online:|Payment:\\s*Online', $options: 'im' } },
-                ...linkedTxnClause,
+                { ...noStampedMode, notes: { $regex: BANK_NOTES_RE, $options: 'im' } },
+                ...linkedClause,
             ]);
         } else {
-            // UI-created docs lack payment_mode — match cash notes too.
             pushOr([
                 { payment_mode: 'CASH' },
-                { notes: { $regex: 'Payment:\\s*Cash', $options: 'i' } },
-                { notes: { $in: ['cash', 'Cash'] } },
-                ...linkedTxnClause,
+                { ...noStampedMode, notes: { $regex: CASH_NOTES_RE, $options: 'im' } },
+                ...linkedClause,
             ]);
         }
     }

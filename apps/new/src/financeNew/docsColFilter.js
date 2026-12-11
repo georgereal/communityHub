@@ -67,6 +67,18 @@ const impl = createExcelColFilter({
     menuId: 'fdoc-excel-col-menu',
     sortableKeys: new Set(['date', 'kind', 'cat', 'particulars', 'amount', 'status', 'wallet']),
     numberKeys: new Set(['amount']),
+    choiceKeys: {
+        status: [
+            { value: 'unpaid', label: 'Unpaid' },
+            { value: 'paid', label: 'Paid / cheque ready' },
+            { value: 'linked', label: 'Linked to ledger' },
+            { value: 'unlinked', label: 'Not linked to ledger' },
+        ],
+        wallet: [
+            { value: 'BANK', label: 'Bank' },
+            { value: 'CASH', label: 'Cash' },
+        ],
+    },
     getFilters: getFdocColumnFilters,
     isFilterActive: isFdocColumnFilterActive,
     setFilter: setFdocColumnFilter,

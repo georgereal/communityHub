@@ -720,12 +720,16 @@ const fetchFinanceDocsPage = async (offset, { useCache = true } = {}) => {
   if (useCache && listPageCache.has(key)) {
     return listPageCache.get(key);
   }
+  const wantsUnlinked = filterState.status === 'unlinked';
   const result = await postFnMutation('listFinanceDocuments', {
     apartment_id: apartmentId,
     offset,
     limit: FDOC_PAGE_SIZE,
     kind: filterState.kind,
-    status: filterState.status,
+    // "unlinked" is not a stored status — it is the server's negative-link
+    // query (no transaction_id, status not linked/void), so don't send it as status.
+    status: wantsUnlinked ? 'all' : filterState.status,
+    ...(wantsUnlinked ? { unlinked: '1' } : {}),
     pay: filterState.pay,
     q: filterState.q,
     ...fdocServerListParams(),
@@ -1519,8 +1523,10 @@ const ledgerCandidatesForChequeSearch = async (docs, query) => {
       else if (docAmt > 0 && txnAmt > 0 && Math.abs(txnAmt - docAmt) / docAmt < 0.02) score += 20;
       if (score > 0 && (t.wallet || 'CASH') === 'BANK') score += 5;
       return { t, score };
-    })
-    .filter((x) => x.score > 0 || !needle);
+    });
+  // No score-based dropping — the server already filtered these rows by q
+  // (including wildcard and date/month/range syntax, which never score here).
+  // Score is ranking only; filtering again would lose valid matches.
 
   return scored
     .sort((a, b) => String(b.t.date || '').localeCompare(String(a.t.date || '')) || b.score - a.score)
