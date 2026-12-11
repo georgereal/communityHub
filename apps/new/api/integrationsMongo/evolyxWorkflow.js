@@ -40,16 +40,22 @@ export function isPublicWebhookBase(baseUrl) {
  * Default webhook = this API server (Host / X-Forwarded-*).
  * Optional override = tunnel or alternate public origin (Integrations field).
  */
-export function buildPassbookWebhookUrl(req, { webhookBaseUrl = '', jobId, callbackToken }) {
+export function buildPassbookWebhookUrl(req, { webhookBaseUrl = '', jobId, callbackToken, webhookPath = 'api/passbook-webhook' }) {
     const override = String(webhookBaseUrl || '').trim();
     let webhook;
     try {
         const trimmed = override.replace(/\/$/, '');
-        if (override && /\/api\/passbook-webhook$/i.test(trimmed)) {
-            webhook = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+        if (override && /\/api\/[a-z-]*webhook$/i.test(trimmed)) {
+            // Override already points at a concrete webhook endpoint — swap the leaf
+            // when a different workflow (e.g. bill-parse) needs its own callback.
+            const asUrl = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+            if (!asUrl.pathname.endsWith(`/${webhookPath.split('/').pop()}`)) {
+                asUrl.pathname = asUrl.pathname.replace(/[^/]+$/, webhookPath.split('/').pop());
+            }
+            webhook = asUrl;
         } else {
             const base = callbackBaseUrl(req, override);
-            webhook = new URL('api/passbook-webhook', base.endsWith('/') ? base : `${base}/`);
+            webhook = new URL(webhookPath, base.endsWith('/') ? base : `${base}/`);
         }
     } catch (err) {
         throw badRequest(`Invalid webhook override URL: ${err?.message || 'Malformed URL.'}`);
@@ -63,7 +69,7 @@ export function buildPassbookWebhookUrl(req, { webhookBaseUrl = '', jobId, callb
     };
 }
 
-export async function startEvolyxWorkflow({ files, requestId, config, webhookUrl }) {
+export async function startEvolyxWorkflow({ files, requestId, config, webhookUrl, asyncMode = true }) {
     const { baseUrl, apiKey, clientId, workflowId } = config;
     const url = `${baseUrl}/api/v2/workflows/${encodeURIComponent(workflowId)}/execute`;
     const rid = requestId || `ch-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -76,7 +82,9 @@ export async function startEvolyxWorkflow({ files, requestId, config, webhookUrl
                 'X-API-Key': apiKey,
                 ...(clientId ? { 'X-Client-Id': clientId } : {}),
                 'X-Request-Id': rid,
-                'X-Async': 'true',
+                // X-Async is always sent explicitly: 'true' queues the job, 'false'
+                // makes Evolyx execute synchronously and return the result inline.
+                'X-Async': asyncMode ? 'true' : 'false',
                 ...(webhookUrl ? { 'X-Webhook-URL': webhookUrl } : {}),
             },
             body: JSON.stringify({
@@ -106,9 +114,9 @@ export async function startEvolyxWorkflow({ files, requestId, config, webhookUrl
     if (!response.ok) {
         const msg = json.error || json.message || `Evolyx error (${response.status})`;
         const friendly = response.status === 401
-            ? 'Configured passbook API key was rejected by the external OCR service.'
+            ? 'Configured API key was rejected by the external OCR service.'
             : response.status === 403
-                ? 'Configured client is not allowed to execute this passbook workflow.'
+                ? 'Configured client is not allowed to execute this workflow — authorize the workflow for this client in Evolyx.'
                 : response.status === 415
                     ? 'OCR service rejected the upload format.'
                     : msg;

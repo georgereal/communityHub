@@ -525,10 +525,16 @@ export const sortLedgerTxns = (txns) => {
             return mul * (bal(a) - bal(b));
         }
         if (field === 'bills') {
-            const count = (t) => (fnFinances().financeDocuments || []).filter(
-                (d) => d.transaction_id === t.id || d.ledgerEntryId === t.id,
-            ).length;
-            return mul * (count(a) - count(b));
+            const count = (t) => {
+                if (Number.isFinite(t.voucher_count)) return t.voucher_count;
+                return (fnFinances().financeDocuments || []).filter(
+                    (d) => d.transaction_id === t.id || d.ledgerEntryId === t.id,
+                ).length;
+            };
+            const cmp = count(a) - count(b);
+            if (cmp) return mul * cmp;
+            // Tiebreak matches the server (date desc) so client re-sort is stable.
+            return String(b.date || '').localeCompare(String(a.date || ''));
         }
         return 0;
     });

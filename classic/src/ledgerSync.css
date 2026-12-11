@@ -1185,6 +1185,49 @@ tr.ledger-txn-row--dirty {
   white-space: nowrap;
 }
 
+button.ledger-excel-col__label--sortable {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.15rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+button.ledger-excel-col__label--sortable:hover,
+button.ledger-excel-col__label--sortable:focus-visible {
+  color: var(--accent, #2563eb);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.08));
+}
+
+.ledger-excel-col__sort-arrow {
+  font-size: 0.58rem;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+button.ledger-excel-col__label--sortable:hover .ledger-excel-col__sort-arrow {
+  opacity: 0.45;
+}
+
+.ledger-excel-col__sort-arrow--on,
+button.ledger-excel-col__label--sortable:hover .ledger-excel-col__sort-arrow--on {
+  opacity: 1;
+  color: var(--accent, #2563eb);
+}
+
+button.ledger-excel-col__label--sorted {
+  color: var(--accent, #2563eb);
+}
+
 .ledger-excel-col-btn {
   display: inline-flex;
   align-items: center;

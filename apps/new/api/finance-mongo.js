@@ -229,10 +229,22 @@ async function listVouchers(db, apartmentId, body = {}) {
 
     const colWallet = String(body.col_wallet || '').trim().toUpperCase();
     if (colWallet === 'CASH' || colWallet === 'BANK') {
+        // Vouchers linked to ledger entries carry no payment note of their own —
+        // the wallet evidence lives on the ledger line. Resolve those first so
+        // linked bills surface under the matching wallet filter.
+        const linkedIds = await db.collection('ledger_entries').distinct('id', {
+            ...aptFilter(apartmentId),
+            wallet: { $regex: `^${colWallet}$`, $options: 'i' },
+        });
+        const linkedTxnClause = linkedIds.length
+            ? [{ transaction_id: { $in: linkedIds.map(String) } }]
+            : [];
         if (colWallet === 'BANK') {
+            // Note shapes in use: "Cheque: <no>", "Online: <ref>", "Payment: Online".
             pushOr([
                 { payment_mode: 'BANK' },
-                { notes: { $regex: 'Cheque:|Payment:\\s*Online', $options: 'i' } },
+                { notes: { $regex: 'Cheque:|^Online:|Payment:\\s*Online', $options: 'im' } },
+                ...linkedTxnClause,
             ]);
         } else {
             // UI-created docs lack payment_mode — match cash notes too.
@@ -240,6 +252,7 @@ async function listVouchers(db, apartmentId, body = {}) {
                 { payment_mode: 'CASH' },
                 { notes: { $regex: 'Payment:\\s*Cash', $options: 'i' } },
                 { notes: { $in: ['cash', 'Cash'] } },
+                ...linkedTxnClause,
             ]);
         }
     }

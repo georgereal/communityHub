@@ -136,6 +136,8 @@ function resolveRoute(method, parts, body, query) {
                     transaction_ids: q.transaction_ids,
                     include_excluded: q.include_excluded,
                     no_vouchers: q.no_vouchers,
+                    sort: q.sort,
+                    sort_dir: q.sort_dir,
                 },
             };
         }

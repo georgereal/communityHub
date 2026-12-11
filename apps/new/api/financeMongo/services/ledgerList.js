@@ -369,9 +369,96 @@ export async function loadLedgerPage(db, apartmentId, body = {}) {
     }
 
     const col = db.collection('ledger_entries');
+
+    // Column sort — whitelist. Default stays date desc (passbook order);
+    // amount sorts signed (IN positive / OUT negative), bills sorts by the
+    // number of linked voucher ids, passbook by stored running balance.
+    const sortField = String(body.sort || '').toLowerCase();
+    const sortDir = String(body.sort_dir || '').toLowerCase() === 'asc' ? 1 : -1;
+    const SIMPLE_SORTS = {
+        cat: 'cat',
+        wallet: 'wallet',
+        description: 'description',
+        type: 'type',
+        passbook: 'running_balance_after',
+    };
+
+    let entriesPromise;
+    if (sortField === 'amount' || sortField === 'bills' || sortField === 'files') {
+        if (sortField === 'files') {
+            // Attachment count: ledger row's own receipt/proof files plus the
+            // attachment arrays of linked non-void vouchers. Expense-plan
+            // attachments live in the config doc and are not counted here —
+            // rows whose only files are plan attachments sort as zero.
+            entriesPromise = col.aggregate([
+                { $match: filter },
+                {
+                    $lookup: {
+                        from: 'vouchers',
+                        let: { txnId: { $ifNull: ['$id', '$_id'] } },
+                        pipeline: [
+                            {
+                                $match: {
+                                    $expr: {
+                                        $and: [
+                                            { $eq: ['$transaction_id', '$$txnId'] },
+                                            { $ne: ['$status', 'void'] },
+                                        ],
+                                    },
+                                },
+                            },
+                            { $project: { n: { $size: { $ifNull: ['$attachment_urls', []] } } } },
+                        ],
+                        as: '__ldocs',
+                    },
+                },
+                {
+                    $addFields: {
+                        __sortval: {
+                            $add: [
+                                { $size: { $ifNull: ['$receipt_urls', []] } },
+                                { $size: { $ifNull: ['$bank_proof_urls', []] } },
+                                { $cond: [{ $gt: ['$receipt_url', null] }, 1, 0] },
+                                { $sum: '$__ldocs.n' },
+                            ],
+                        },
+                    },
+                },
+                { $sort: { __sortval: sortDir, date: -1, created_at: -1 } },
+                { $skip: offset },
+                { $limit: limit },
+                { $project: { __sortval: 0, __ldocs: 0 } },
+            ]).toArray();
+        } else {
+            const sortExpr = sortField === 'amount'
+                ? { $cond: [{ $eq: ['$type', 'IN'] }, '$amount', { $multiply: [{ $ifNull: ['$amount', 0] }, -1] }] }
+                : { $size: { $ifNull: ['$voucherIds', []] } };
+            entriesPromise = col.aggregate([
+                { $match: filter },
+                { $addFields: { __sortval: sortExpr } },
+                { $sort: { __sortval: sortDir, date: -1, created_at: -1 } },
+                { $skip: offset },
+                { $limit: limit },
+                { $project: { __sortval: 0 } },
+            ]).toArray();
+        }
+    } else if (sortField === 'date' || !sortField) {
+        entriesPromise = col.find(filter)
+            .sort({ date: sortDir, created_at: sortDir })
+            .skip(offset).limit(limit).toArray();
+    } else if (SIMPLE_SORTS[sortField]) {
+        entriesPromise = col.find(filter)
+            .sort({ [SIMPLE_SORTS[sortField]]: sortDir, date: -1, created_at: -1 })
+            .skip(offset).limit(limit).toArray();
+    } else {
+        entriesPromise = col.find(filter)
+            .sort({ date: -1, created_at: -1 })
+            .skip(offset).limit(limit).toArray();
+    }
+
     const [total, entries] = await Promise.all([
         col.countDocuments(filter),
-        col.find(filter).sort({ date: -1, created_at: -1 }).skip(offset).limit(limit).toArray(),
+        entriesPromise,
     ]);
 
     const config = await db.collection('finance_config').findOne(aptFilter(apartmentId)) || {};

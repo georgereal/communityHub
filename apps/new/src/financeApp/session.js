@@ -89,6 +89,7 @@ export const FINANCE_PAGES = {
     'expense-plan': { path: '/finance/expense-plan.html', label: 'Expense plan', subview: 'expense-plan', icon: 'fa-calendar-check' },
     'invoices-raised': { path: '/finance/invoices-raised.html', label: 'Invoices Raised', subview: 'invoices-raised', icon: 'fa-file-invoice-dollar' },
     'bank-recon': { path: '/finance/bank-recon.html', label: 'Bank Reconciliation', subview: 'bank-recon', icon: 'fa-scale-balanced' },
+    'bill-uploads': { path: '/finance/bill-uploads.html', label: 'AI bill uploads', subview: 'bill-uploads', icon: 'fa-wand-magic-sparkles' },
 };
 
 export function financePathForRoute(route) {
@@ -113,6 +114,8 @@ const FINANCE_NEW_NAV_ALIASES = {
     'finance-ledger': FINANCE_PAGES.ledger.path,
     'finance-reports': FINANCE_PAGES.reports.path,
     'finance-invoices-raised': FINANCE_PAGES['invoices-raised'].path,
+    'bill-uploads': FINANCE_PAGES['bill-uploads'].path,
+    'finance-bill-uploads': FINANCE_PAGES['bill-uploads'].path,
 };
 
 /** Navigate within Finance-New MPA (or open MPA from Finance-New modules). */

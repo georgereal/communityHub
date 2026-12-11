@@ -207,9 +207,19 @@ export function createExcelColFilter(deps = {}) {
         if (sorted && sort.dir === 'asc') iconClass = 'fa-solid fa-arrow-up-short-wide';
         else if (sorted && sort.dir === 'desc') iconClass = 'fa-solid fa-arrow-down-wide-short';
 
+        const arrow = sorted
+            ? `<i class="fa-solid ${sort.dir === 'asc' ? 'fa-arrow-up' : 'fa-arrow-down'} ledger-excel-col__sort-arrow ledger-excel-col__sort-arrow--on" aria-hidden="true"></i>`
+            : (sortField ? '<i class="fa-solid fa-arrow-up ledger-excel-col__sort-arrow" aria-hidden="true"></i>' : '');
+        const labelHtml = sortField
+            ? `<button type="button" class="ledger-excel-col__label ledger-excel-col__label--sortable${sorted ? ' ledger-excel-col__label--sorted' : ''}"
+                data-ledger-sort-toggle="${esc(sortField)}"
+                title="Sort by ${esc(label)} — click to reverse direction"
+                aria-label="Sort by ${esc(label)}">${esc(label)}${arrow}</button>`
+            : `<span class="ledger-excel-col__label">${esc(label)}</span>`;
+
         return `
     <span class="ledger-excel-col${align === 'right' ? ' ledger-excel-col--num' : ''}">
-      <span class="ledger-excel-col__label">${esc(label)}</span>
+      ${labelHtml}
       <button
         type="button"
         class="ledger-excel-col-btn${active ? ' ledger-excel-col-btn--active' : ''}"
@@ -290,12 +300,12 @@ export function createExcelColFilter(deps = {}) {
             e.preventDefault();
             if (action === 'sort-asc' && canSort) {
                 deps.setSort(sortField, 'asc');
-                refresh();
+                refresh(true);
                 return;
             }
             if (action === 'sort-desc' && canSort) {
                 deps.setSort(sortField, 'desc');
-                refresh();
+                refresh(true);
                 return;
             }
             if (action === 'apply') {
@@ -323,11 +333,28 @@ export function createExcelColFilter(deps = {}) {
         });
     };
 
-    /** Wire once on the table host (click filter buttons). */
+    /** Wire once on the table host (click filter buttons / sort-toggle labels). */
     const wireExcelColFilters = (host) => {
         if (!host || host.dataset.excelColWired === '1') return;
         host.dataset.excelColWired = '1';
         host.addEventListener('click', (e) => {
+            const sortToggle = e.target.closest('[data-ledger-sort-toggle]');
+            if (sortToggle && host.contains(sortToggle)) {
+                e.preventDefault();
+                e.stopPropagation();
+                const field = sortToggle.dataset.ledgerSortToggle;
+                if (!field) return;
+                const cur = deps.getSort();
+                if (cur.field === field) {
+                    deps.setSort(field, cur.dir === 'asc' ? 'desc' : 'asc');
+                } else {
+                    const def = deps.defaultSort;
+                    deps.setSort(field, (def && def.field === field) ? def.dir : (field === 'date' || field === 'doc_date' ? 'desc' : 'asc'));
+                }
+                // Sort is server-side (composes with filters over the full dataset).
+                (deps.onServerRefresh || deps.onLocalRefresh)?.();
+                return;
+            }
             const btn = e.target.closest('.ledger-excel-col-btn');
             if (!btn || !host.contains(btn)) return;
             e.preventDefault();

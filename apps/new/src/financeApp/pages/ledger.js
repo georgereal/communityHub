@@ -26,9 +26,19 @@ async function main() {
 
         setStatus('Loading ledger…');
         const { loadAccountsLedger, reloadFinancePacks } = await import('../../financeNew/load.js');
-        await loadAccountsLedger();
+        // Ledger, billing invoices (allocation display), and KPI summary are
+        // independent — fetch them concurrently; boot dedupes the shared
+        // /api/finance/boot round-trip.
+        const ledgerLoad = loadAccountsLedger();
         // Maintenance collection allocations need billing invoices in classic state.
-        await reloadFinancePacks(['billing'], { force: false });
+        const billingLoad = reloadFinancePacks(['billing'], { force: false });
+        const summaryLoad = Promise.all([
+            import('../../financeNew/api.js'),
+            import('../../financeNew/ledgerSummaryUi.js'),
+        ]).then(async ([{ loadFinanceNewLedgerSummary }, { applyLedgerSummaryKpis }]) => {
+            const summary = await loadFinanceNewLedgerSummary();
+            return applyLedgerSummaryKpis(summary);
+        }).catch(() => false);
 
         const { initAccountsPageChrome } = await import('../../financeNew/accountsChrome.js');
         // finances.js wires Add expense/income; avoid double-binding.
@@ -41,13 +51,9 @@ async function main() {
             initAccountsSubViewTabs,
         } = await import('../../financeNew/finances.js');
 
-        let summaryOk = false;
-        try {
-            const { loadFinanceNewLedgerSummary } = await import('../../financeNew/api.js');
-            const { applyLedgerSummaryKpis } = await import('../../financeNew/ledgerSummaryUi.js');
-            const summary = await loadFinanceNewLedgerSummary();
-            summaryOk = applyLedgerSummaryKpis(summary);
-        } catch { /* processFinances fills KPIs */ }
+        await ledgerLoad;
+        await billingLoad;
+        const summaryOk = await summaryLoad;
 
         // Ledger table / bulk bar wiring (MPA chrome already applied above).
         initAccountsSubViewTabs?.();

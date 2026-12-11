@@ -716,7 +716,188 @@ it was introduced; those need a separate data cleanup/reconciliation pass.
 
 ---
 
-## 19. When to add a new pattern here
+## 19. Ledger attachment counts traverse the document graph
+
+**What.** The ledger `Files` column counts and previews attachments reachable
+from the ledger row through its circular document relationships: legacy direct
+ledger receipt/proof fields, linked Bills & receipts, and expense-plan items or
+recurring templates linked either to that ledger transaction or to those bills.
+Duplicate storage keys are shown only once.
+
+**Why.** Paperwork often moves through the chain in either direction: a bill
+may be attached to a payment, an expense-plan occurrence may link to the same
+payment, and the plan and bill may also link directly to each other. Counting
+only direct ledger receipt fields hides nearly all real paperwork.
+
+**Where.** `apps/new/src/financeNew/ledgerTable.js` builds a small link index
+once per table paint (`buildLedgerAttachmentGraph`) and expands it per row
+(`collectLedgerAttachments`). Clicking the count opens the shared attachment
+gallery; do not reintroduce per-row attachment scans that walk every document
+for every ledger row.
+
+---
+
+## 20. MPA page loads — no auth preflight, boot raced with data packs
+
+**What.** New MPA boots (`financeApp/boot.js`, `propertyApp/boot.js`,
+`residentsApp/boot.js`) do **not** GET `/api/auth-session` before loading.
+The JWT cookie is sent automatically on every `/api` call and
+`/api/new/workspace-boot` already validates it server-side via
+`requireSession` — a 401/403 there (or from any finance API call, which
+redirects to login inside `financeNewFetch`) is the auth failure signal.
+Inside `financeNew/api.js`, read loaders never `await ensureFinanceNewBoot()`
+before their own fetch; they fire both together (`fetchAlongsideBoot`), and
+`load.js` page loaders run `ensureBootMapped` in the same `Promise.all` as
+the pack loads. Boot config and data packs are independent server-side, so
+the cold-load critical path is `workspace-boot` (cached per browser session)
+plus **max**(pack latency), not the sum of serial round trips.
+
+**Why.** Each API round trip costs 400–800ms; serializing auth → workspace →
+boot → packs made first paint 4–5s. The cookie is the only auth — the
+preflight was a redundant round trip on every page load.
+
+**Where.** `apps/new/src/financeApp/boot.js`, `propertyApp/boot.js`,
+`residentsApp/boot.js`, `financeNew/api.js` (`fetchAlongsideBoot`),
+`financeNew/load.js`. Do not reintroduce `await ensureFinanceNewBoot()` ahead
+of pack fetches or a blocking auth-session GET in MPA boot.
+
+---
+
+## 21. Ledger column sort is server-side (composes with filters)
+
+**What.** Ledger column sorting round-trips to Mongo: `buildLedgerServerQuery`
+always sends `sort`/`sort_dir` from `getLedgerSort()`, and both the Excel
+popover sort actions and the click-to-sort column labels trigger
+`refetchLedgerFromFilters` (never a local-only re-render). The server
+(`financeMongo/services/ledgerList.js`) whitelists sortable fields: date,
+cat, wallet, description, type, passbook (`running_balance_after`) as plain
+sorts; amount (signed IN/OUT) and bills (size of `voucherIds`) via an
+aggregation pipeline. Pagination appends reuse the stored query, so infinite
+scroll stays correct under any active sort. The client still runs
+`sortLedgerTxns` after render — with a stable sort and matching comparators
+this is idempotent on server-ordered rows and preserves the special same-day
+statement ordering for date sorts. `voucherIds` is mapped to a lightweight
+`voucher_count` on client entries so the bills comparator matches the server.
+
+**Why.** Sorting only the loaded page window silently disagrees with
+filtering, which is server-side — users read it as a global sort. Sort and
+filter must compose over the full dataset.
+
+**Where.** `financeNew/ledgerServerQuery.js`, `excelColMenu.js`,
+`ledgerFilter.js`, `classicState.js` (`voucher_count`),
+`api/financeMongo/services/ledgerList.js`, `api/finance/[...path].js`.
+Do not reintroduce local-only sort refreshes; new sortable columns need a
+server whitelist entry.
+
+---
+
+## 22. Petty Cash buckets + documents store merge semantics
+
+**What.** Two related conventions:
+
+1. **The finance documents store is merge-by-id, never replaced.**
+   `applyMongoPacksToClassic({ vouchers })` merges the incoming page into
+   `fnFinances().financeDocuments` by id. The store accumulates documents
+   from multiple sources (first vouchers page, voucher-aggregates funding
+   entries, individually fetched docs); a list page is not the universe, so
+   absence means nothing. Replacing the array wipes funding-bucket documents
+   and breaks linked-bills counts, attachment counts, and bucket lists —
+   especially because the initial parallel loads race each other.
+
+2. **Petty Cash funding rows are buckets of cash bills.** Rows where
+   `is_cash_float`/`isBankPettyFunding` hold treat linked `transaction_id`
+   documents as cash spends against that float. The Bills badge counts only
+   cash bills (cheque bills excluded), and clicking it — or the bill action —
+   always opens the bucket list first (`forceList`), never jumps straight
+   into a single bill detail. Individual bill detail opens from the list.
+
+**Why.** Users think of the funding line as a bucket ("cash bills uploaded
+against this entity"), not as a row with one paperwork attachment.
+
+**Where.** `financeNew/classicState.js` (merge), `financeNew/ledgerTable.js`
+(`cashBillDocsForTxn`, `openLinkedBillsForLedgerTxn` `forceList`/`cashOutOnly`,
+`openBillReceiptForLedgerTxn`). The ledger `Files` column sorts server-side
+via a vouchers `$lookup` (direct receipt arrays + linked voucher attachment
+arrays); expense-plan attachments live in the config doc and are not part of
+the sort key.
+
+---
+
+## 23. Bill/receipt modal — two-pane layout with inline attachment preview
+
+**What.** The shared cash modal (`_cash-modal.html`) in bill mode
+(`cash-modal--bill`) lays out as two panes on desktop: attachments on the
+left, the details form on the right, with the linked-payment strip and
+footer spanning full width. Plain ledger expense/income (non-bill) flows
+keep the original single-column layout — every layout rule is scoped to
+`.cash-modal--bill`.
+
+**Behavioral conventions:**
+
+- The left panel hosts a **large inline preview viewer**
+  (`#bill-attach-viewer`). Clicking an attachment card *selects* it into the
+  inline viewer — it no longer opens the gallery directly. The full gallery
+  (`viewAttachmentGallery`) opens from the expand button in the viewer bar,
+  at the selected index (strip order == gallery order: kept attachments,
+  then pending files).
+- `portalState.billAttachSelectedKey` tracks the selection; it is validated
+  against the item list on every `renderReceiptUI` and falls back to the
+  first item. Item keys are `bill-<i>-<storage-key>` / `new-<i>-<name>-<size>`
+  and ride on cards as `data-attach-item-key`.
+- Saved attachments resolve through signed R2 URLs; pending `File` objects
+  use object URLs (revoked on re-render). PDFs render in an `<iframe>`,
+  images as contained `<img>`.
+- `#cash-modal-mode-badge` shows "Edit mode"/"View mode" whenever
+  `portalState.editingFinanceDocId` is set (maintained in
+  `setBillModalReadOnly`); hidden in add flows.
+- `.cash-modal-body` is `display: contents` normally but becomes the flex
+  right column in bill mode — do not rely on it as a wrapper elsewhere.
+
+**Where.** `financeApp/html/_cash-modal.html`, `financeNew/finances.js`
+(`renderReceiptUI`, `renderBillAttachViewer`), bill-mode CSS in
+`financeApp/finance-app.css` (search "Bill details modal — polished
+two-pane layout").
+
+---
+
+## 24. Voucher wallet derivation — three flavors, resolved in precedence order
+
+**What.** A bill/receipt's "wallet" (Bank/Cash) is not a single field — it is
+derived from up to three sources, and both the wallet-column display
+(`financeDocuments.js` row renderer) and the server-side `col_wallet` filter
+(`finance-mongo.js` `listVouchers`) must resolve all three consistently:
+
+1. **`payment_mode` field** — stamped only on Excel imports (`'BANK'`/`'CASH'`).
+2. **Payment notes** — the UI writes `Cheque: <no>`, `Online: <ref>`,
+   `Payment: Online`, `Payment: Cash` into `notes`. Note the `Online:` prefix
+   shape: an early filter regex expected only `Payment: Online`, which is a
+   format the UI never actually writes — online-paid bills were invisible to
+   the Bank filter until the regex was extended (`^Online:`, multiline).
+3. **Ledger linkage** — a voucher linked via `transaction_id` carries no
+   payment note of its own; the wallet evidence lives on the ledger entry's
+   `wallet` field. The server filter resolves BANK/CASH wallet ledger ids
+   (`distinct`) and ORs `transaction_id in …`; the client display looks the
+   txn up in `fnFinances().txns`.
+
+Precedence: `payment_mode` → notes-derived mode → linked ledger wallet → `—`.
+
+**Why.** Nearly all vouchers (171/176 in practice) are linked to ledger
+entries, so without flavor 3 the wallet filter and column are empty for the
+majority of rows. Filtering Bank historically returned only the handful of
+imported rows (an August–September import batch), which looked like "only
+September has bank records".
+
+**Where.** Server filter: `api/finance-mongo.js` `listVouchers` (`col_wallet`
+branch). Client display: `financeNew/financeDocuments.js` row renderer
+(`walletLabel`) + `paymentModeFromNotes`/`paymentInfo` notes parsers.
+
+**Testing.** Verify with: an imported row (payment_mode), a cheque bill, an
+`Online: <ref>` bill, a cash bill, and a linked bill with empty notes — each
+should show and filter under the correct wallet.
+
+---
+
+## 25. When to add a new pattern here
 
 Before merging a PR that introduces a non-obvious data-flow or behavioral
 convention (e.g. a new "auto-derive on null" field, a new cross-app sync
@@ -731,3 +912,31 @@ strategy), add a section to this file. Include:
 
 This keeps the collective mental model current for future agents who
 shouldn't need to read every source file to understand how the system behaves.
+
+## 22. AI bill extraction inbox (Evolyx bill_reader)
+
+**Files:** `apps/new/api/integrationsMongo/billParseJobsStore.js`, `billParseService.js`,
+`routes/billparse/jobs.js`, `apps/new/api/bill-parse-webhook.js`,
+`apps/new/src/financeApp/pages/billUploads.js`.
+
+The AI bill-uploads inbox (`/finance/bill-uploads.html`) mirrors the passbook-OCR pattern
+(async Evolyx workflow + signed webhook callback), one job per file:
+
+1. Client POSTs `{file: {name, mimeType, base64}}` to `/api/integrations/billparse/jobs`.
+2. Server stores the file in R2 **immediately** (`expenses` folder) so the inbox survives
+   sessions — assignment never re-uploads bytes, it references the stored key.
+3. Evolyx completes async via `POST /api/bill-parse-webhook?job_id&token` (same token
+   validation as passbook); `mapExtractionToBillFields` tolerantly unwraps the workflow's
+   output (nested `data`/`result`, JSON strings, snake_case or camelCase keys) into
+   `{amount, tax_amount, tax_percent, vendor_name, description, doc_date, invoice_number}`.
+4. **Sync hedge:** if the execute response already contains extraction data, the job
+   completes immediately without waiting for the webhook.
+5. Filing is server-side: `action=create` builds a voucher through the standard
+   `saveFinanceDocument` mutation path with the job's R2 key as a kept attachment;
+   `action=assign` appends the file to an existing voucher's `attachment_urls` directly
+   (never clobbering other fields). Jobs end in status `ASSIGNED`.
+
+Config: the `bill_reader` external-connection row overrides workflow credentials; absent
+that row, the service falls back to the `passbook_reader` connection's base URL + API key
+(same Evolyx account) with the default bill-extraction workflow id. Webhook override URLs
+shared with passbook get their leaf path swapped to `bill-parse-webhook` automatically.

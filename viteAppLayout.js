@@ -20,6 +20,7 @@ export const HTML_ENTRIES = {
     financeExpensePlan: { src: 'apps/new/pages/finance/expense-plan.html', out: 'finance/expense-plan.html' },
     financeInvoicesRaised: { src: 'apps/new/pages/finance/invoices-raised.html', out: 'finance/invoices-raised.html' },
     financeBankRecon: { src: 'apps/new/pages/finance/bank-recon.html', out: 'finance/bank-recon.html' },
+    financeBillUploads: { src: 'apps/new/pages/finance/bill-uploads.html', out: 'finance/bill-uploads.html' },
 };
 
 export function htmlInputMap() {

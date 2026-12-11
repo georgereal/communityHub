@@ -56,7 +56,12 @@ export function fnLedger() {
 
 function mapLedgerEntry(e) {
     const { voucherIds, bankLineRefs, maintenancePayments, _schema, _remodeledAt, _id, ...rest } = e || {};
-    return { ...rest, id: rest.id || _id };
+    return {
+        ...rest,
+        id: rest.id || _id,
+        // Server-maintained link count — authoritative for bills sort/display.
+        voucher_count: Array.isArray(voucherIds) ? voucherIds.length : 0,
+    };
 }
 
 function mapVoucher(v) {
@@ -176,7 +181,13 @@ export function applyMongoPacksToClassic(packs = {}) {
         s.ledgerLoaded = true;
     }
     if (Array.isArray(packs.vouchers)) {
-        f.financeDocuments = packs.vouchers.map(mapVoucher);
+        // Merge by id — never drop documents merged from other sources
+        // (voucher aggregates funding entries, individually fetched docs).
+        // A list page is not the universe: absence means nothing.
+        const incoming = packs.vouchers.map(mapVoucher);
+        const byId = new Map((f.financeDocuments || []).map((d) => [String(d.id), d]));
+        incoming.forEach((d) => byId.set(String(d.id), d));
+        f.financeDocuments = [...byId.values()];
         s.vouchers = packs.vouchers;
         s.vouchersLoaded = true;
         if (packs.vouchersTotal != null) s.vouchersTotal = packs.vouchersTotal;

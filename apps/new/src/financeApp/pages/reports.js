@@ -33,11 +33,14 @@ async function main() {
 
         setStatus('Loading report data…');
         const { loadAccountsReports } = await import('../../financeNew/loadReports.js');
-        await loadAccountsReports();
+        // Boot config mapping and the analytics pack fetch are independent —
+        // renderFinanceAnalytics fires its fetch alongside the deduped boot.
+        const reportsLoad = loadAccountsReports();
 
         const { renderFinanceAnalytics, initFinanceAnalyticsUi } = await import('../../financeNew/financeAnalytics.js');
         initFinanceAnalyticsUi?.();
         renderFinanceAnalytics();
+        await reportsLoad;
     } catch (err) {
         showError(err);
     }

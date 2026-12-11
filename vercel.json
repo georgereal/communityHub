@@ -214,6 +214,9 @@
     },
     "api/passbook-webhook.js": {
       "maxDuration": 10
+    },
+    "api/bill-parse-webhook.js": {
+      "maxDuration": 10
     }
   }
 }

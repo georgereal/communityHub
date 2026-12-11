@@ -3,12 +3,8 @@
       <div class="expense-modal__header">
         <div>
           <h2 id="cash-modal-title">Add Expense</h2>
+          <span id="cash-modal-mode-badge" class="cash-modal-mode-badge" hidden>Edit mode</span>
           <p id="cash-modal-desc">Record money spent from petty cash or the bank account.</p>
-        </div>
-        <button type="button" class="btn btn-outline expense-modal__close" aria-label="Close"
-          onclick="document.getElementById('cash-modal').classList.remove('active')">&times;</button>
-      </div>
-
       <div id="cash-modal-linked-info" class="cash-modal-linked-info" hidden>
         <div class="cash-modal-linked-info__inner">
           <i class="fa-solid fa-link cash-modal-linked-info__icon" aria-hidden="true"></i>
@@ -19,25 +15,49 @@
         </div>
       </div>
 
-      <div id="bill-documents-section" class="bill-docs" hidden>
-        <div class="bill-docs__intro">
-          <h3 class="bill-docs__title">Attachments</h3>
-          <p class="bill-docs__desc">Invoice, payment proof, cheque photo, or transfer screenshot — photos or PDFs, multiple allowed.</p>
         </div>
+        <button type="button" class="btn btn-outline expense-modal__close" aria-label="Close"
+          onclick="document.getElementById('cash-modal').classList.remove('active')">&times;</button>
+      </div>
+
+      <div id="bill-documents-section" class="bill-docs" hidden>
+        <div class="bill-docs__intro bill-docs__intro--panel-head">
+          <h3 class="bill-docs__title">Attachments <span id="bill-attach-count" class="bill-docs__count" hidden></span></h3>
+          <span class="bill-attach-add">
+            <button type="button" class="btn btn-outline btn--small bill-docs__add" id="bill-attach-add-btn">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i> Add file
+            </button>
+            <span class="bill-attach-add-menu" id="bill-attach-add-menu" hidden>
+              <button type="button" class="bill-attach-add-menu__item" id="bill-attach-choose-files">
+                <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Choose files
+              </button>
+              <button type="button" class="bill-attach-add-menu__item" id="bill-attach-take-photo">
+                <i class="fa-solid fa-camera" aria-hidden="true"></i> Take photo
+              </button>
+            </span>
+          </span>
+        </div>
+        <p class="bill-docs__desc bill-docs__desc--panel">Invoice, payment proof, cheque photo, or transfer screenshot — photos or PDFs, multiple allowed.</p>
+        <div id="bill-attach-viewer" class="bill-attach-viewer" hidden>
+          <div class="bill-attach-viewer__stage" id="bill-attach-stage">
+            <span class="bill-attach-viewer__empty"><i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Select a file below to preview it here</span>
+          </div>
+          <div class="bill-attach-viewer__bar">
+            <span class="bill-attach-viewer__name" id="bill-attach-name"></span>
+            <button type="button" class="btn btn-outline btn--small btn--icon bill-attach-viewer__expand" id="bill-attach-expand" title="Open full viewer" aria-label="Open full viewer" hidden>
+              <i class="fa-solid fa-expand" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+        <p class="bill-docs__empty-note" id="bill-attach-empty-note" hidden>
+          <i class="fa-regular fa-file" aria-hidden="true"></i> No files attached to this bill yet.
+        </p>
         <div class="expense-receipt-box expense-receipt-box--drop">
           <label class="expense-attach-drop" for="cash-bill">
             <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
             <span class="expense-attach-drop__title">Drop files here or browse</span>
-            <span class="expense-attach-drop__hint" id="cash-receipt-hint">Images or PDFs · invoice and payment proof</span>
+            <span class="expense-attach-drop__hint" id="cash-receipt-hint">Images or PDFs — or use Add file above</span>
           </label>
-          <div class="expense-attach-drop__actions">
-            <label class="btn btn-outline btn--small" for="cash-bill">
-              <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Choose files
-            </label>
-            <label class="btn btn-primary btn--small" for="cash-bill-camera">
-              <i class="fa-solid fa-camera" aria-hidden="true"></i> Take photo
-            </label>
-          </div>
           <input type="file" id="cash-bill" accept="image/*,.pdf,application/pdf" multiple />
           <input type="file" id="cash-bill-camera" accept="image/*" capture="environment" />
           <div id="cash-receipt-preview" class="expense-attach-preview" hidden></div>
@@ -86,7 +106,7 @@
         </div>
 
         <div class="expense-form__section expense-form__section--amount tax-table-wrap">
-          <span class="expense-label">Amount (₹) — fill any two, the rest compute</span>
+          <span class="expense-label tax-table__caption">Amount &amp; tax — fill any two, the rest compute</span>
           <div class="tax-table">
             <label class="tax-table__cell"><span>Taxable</span>
               <input type="number" id="cash-taxable-amt" inputmode="decimal" min="0" step="0.01" placeholder="0" /></label>
@@ -99,11 +119,13 @@
           </div>
         </div>
 
+        <div class="bill-sec-head" data-bill-sec="info">Bill information</div>
         <div class="expense-form__section expense-form__section--date">
           <label class="expense-label" for="cash-date">Bill date</label>
           <input type="date" id="cash-date" class="expense-date" />
         </div>
 
+        <div class="bill-sec-head" data-bill-sec="classify">Classification</div>
         <div class="expense-form__section expense-form__section--cats">
           <label class="expense-label" for="expense-cat-input">Category</label>
           <input type="text" id="expense-cat-input" class="expense-combobox" list="expense-cat-datalist"
@@ -250,7 +272,32 @@
         </div>
       </div>
 
-      <div id="bill-payment-section" class="bill-payment" hidden>
+
+      <!-- kept for save logic -->
+      <select id="cash-cat-select" hidden aria-hidden="true" tabindex="-1">
+        <option value="Security">Security / Guards</option>
+        <option value="Maintenance">General Maintenance</option>
+        <option value="Plumbing">Plumbing / Water</option>
+        <option value="Electrical">Electrical / Diesel</option>
+        <option value="Stationery">Office / Stationery</option>
+        <option value="Maintenance Collection">Maintenance Collection</option>
+        <option value="Marketing">Marketing / Events</option>
+        <option value="Promotion">Promotion / Sponsorship</option>
+        <option value="Interest">Bank Interest</option>
+        <option value="Petty Inflow">Petty Cash Top-up</option>
+        <option value="Reconcile">Direct Synchronization</option>
+        <option value="Bank Reject">Bank Reject</option>
+        <option value="Other Income">Other Income</option>
+        <option value="Other">Miscellaneous</option>
+      </select>
+      <select id="cash-wallet-select" hidden aria-hidden="true" tabindex="-1">
+        <option value="CASH">Cash Desk</option>
+        <option value="BANK">Main Bank</option>
+      </select>
+      </div>
+
+      <div class="expense-modal__footer">
+        <div id="bill-payment-section" class="bill-payment" hidden>
         <div class="bill-docs__intro">
           <h3 class="bill-docs__title" id="bill-payment-title">Payment status</h3>
           <p class="bill-docs__desc" id="bill-payment-desc">Already paid, or leave unpaid until cash / bank is linked later?</p>
@@ -282,31 +329,6 @@
           <input type="date" id="bill-paid-date" class="expense-combobox" />
         </div>
       </div>
-
-      <!-- kept for save logic -->
-      <select id="cash-cat-select" hidden aria-hidden="true" tabindex="-1">
-        <option value="Security">Security / Guards</option>
-        <option value="Maintenance">General Maintenance</option>
-        <option value="Plumbing">Plumbing / Water</option>
-        <option value="Electrical">Electrical / Diesel</option>
-        <option value="Stationery">Office / Stationery</option>
-        <option value="Maintenance Collection">Maintenance Collection</option>
-        <option value="Marketing">Marketing / Events</option>
-        <option value="Promotion">Promotion / Sponsorship</option>
-        <option value="Interest">Bank Interest</option>
-        <option value="Petty Inflow">Petty Cash Top-up</option>
-        <option value="Reconcile">Direct Synchronization</option>
-        <option value="Bank Reject">Bank Reject</option>
-        <option value="Other Income">Other Income</option>
-        <option value="Other">Miscellaneous</option>
-      </select>
-      <select id="cash-wallet-select" hidden aria-hidden="true" tabindex="-1">
-        <option value="CASH">Cash Desk</option>
-        <option value="BANK">Main Bank</option>
-      </select>
-      </div>
-
-      <div class="expense-modal__footer">
         <label class="expense-form__exclude-reports">
           <input type="checkbox" id="txn-exclude-reports" />
           <span>Exclude from income/expense reports</span>

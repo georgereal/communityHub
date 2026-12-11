@@ -4,6 +4,7 @@ import { ensureIntegrationsIndexes } from './indexes.js';
 
 export const EVOLYX_PROVIDER = 'EVOLYX';
 export const EVOLYX_PASSBOOK_KEY = 'passbook_reader';
+export const EVOLYX_BILLPARSE_KEY = 'bill_reader';
 
 const nowIso = () => new Date().toISOString();
 
@@ -117,6 +118,54 @@ export function requireEvolyxPassbookConfig(resolved) {
     if (!resolved?.apiKey) {
         throw serviceUnavailable(
             'Passbook OCR is not configured. Set it up under Administration → Integrations.',
+        );
+    }
+    return resolved;
+}
+
+/**
+ * Resolve Evolyx bill/receipt extraction credentials (bill_reader connection).
+ * Same shape as the passbook resolver; default workflow is the shared bill-extraction workflow.
+ */
+export async function resolveEvolyxBillParseConfig(apartmentId, { db: injected } = {}) {
+    const db = injected || await getMongoDb();
+    await ensureIntegrationsIndexes(db);
+    await maybeMigrateFromSupabase(db, apartmentId);
+
+    const data = await db.collection('external_connections').findOne({
+        apartment_id: apartmentId,
+        provider: EVOLYX_PROVIDER,
+        connection_key: EVOLYX_BILLPARSE_KEY,
+    });
+
+    // Fall back to the passbook connection's base credentials — same Evolyx account,
+    // only the workflow differs. An explicit bill_reader row overrides everything.
+    const passbookRow = data ? null : await db.collection('external_connections').findOne({
+        apartment_id: apartmentId,
+        provider: EVOLYX_PROVIDER,
+        connection_key: EVOLYX_PASSBOOK_KEY,
+    });
+    const row = data || passbookRow;
+
+    if (row?.enabled !== false && row?.api_key) {
+        const baseUrl = String(row.base_url || '').replace(/\/$/, '');
+        if (!baseUrl) throw serviceUnavailable('Evolyx base URL is not configured.');
+        return {
+            baseUrl,
+            apiKey: row.api_key,
+            workflowId: (data && data.workflow_id) || '6b1975ada212a56c840ce215',
+            clientId: row.client_id || 'communityhub',
+            webhookBaseUrl: String(row.config?.webhook_base_url || '').trim(),
+            source: data ? 'mongo' : 'mongo-passbook-fallback',
+        };
+    }
+    return null;
+}
+
+export function requireEvolyxBillParseConfig(resolved) {
+    if (!resolved?.apiKey) {
+        throw serviceUnavailable(
+            'Bill extraction is not configured. Set it up under Administration → Integrations.',
         );
     }
     return resolved;

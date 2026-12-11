@@ -47,6 +47,7 @@ import {
 } from './ledgerStatementContext.js';
 import { formatOcrRowDisplay } from '../bankStatementLineUtils.js';
 import { isBankPettyFunding } from './cashFloatPredicates.js';
+import { paymentInfo, formatVendorParticulars } from './financeDocuments.js';
 import { can } from '../capabilities.js';
 import { refreshCapabilityGates } from '../capUi.js';
 
@@ -61,15 +62,144 @@ const linkedFinanceDocsForTxn = (txnId) =>
         (d) => d.transaction_id === txnId && d.status !== 'void',
     );
 
+const attachmentIdentity = (entry) => {
+    if (!entry) return null;
+    if (typeof entry === 'object' && entry.key) return String(entry.key).replace(/^r2:/, '');
+    if (typeof entry === 'string') return entry.replace(/^r2:/, '');
+    return null;
+};
+
+const attachmentsOfRecord = (record) => (
+    Array.isArray(record?.attachment_urls) ? record.attachment_urls.filter(Boolean) : []
+);
+
+const directLedgerAttachments = (txn) => {
+    if (!txn) return [];
+    const receipts = Array.isArray(txn.receipt_urls) && txn.receipt_urls.length
+        ? txn.receipt_urls
+        : (txn.receipt_url ? [txn.receipt_url] : []);
+    const proofs = Array.isArray(txn.bank_proof_urls) ? txn.bank_proof_urls : [];
+    return [...receipts, ...proofs].filter(Boolean);
+};
+
+const appendGraphEntry = (map, key, value) => {
+    const k = String(key || '');
+    if (!k || !value) return;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(value);
+};
+
+/** Pre-index the ledger ↔ bill/receipt ↔ expense-plan links once per table paint. */
+const buildLedgerAttachmentGraph = () => {
+    const docs = fnFinances().financeDocuments || [];
+    const oneOffs = fnFinances().expensePlanItems || [];
+    const recurring = fnFinances().expensePlanRecurring || [];
+    const graph = {
+        docsById: new Map(),
+        docsByTxn: new Map(),
+        plansByTxn: new Map(),
+        plansByDoc: new Map(),
+    };
+    docs.forEach((doc) => {
+        if (!doc?.id || doc.status === 'void') return;
+        const id = String(doc.id);
+        graph.docsById.set(id, doc);
+        appendGraphEntry(graph.docsByTxn, doc.transaction_id || doc.ledgerEntryId, doc);
+    });
+    oneOffs.forEach((item) => {
+        if (!item?.id) return;
+        const plan = { kind: 'oneoff', record: item };
+        appendGraphEntry(graph.plansByTxn, item.transaction_id, plan);
+        appendGraphEntry(graph.plansByDoc, item.finance_document_id, plan);
+    });
+    recurring.forEach((tmpl) => {
+        if (!tmpl?.id) return;
+        const plan = { kind: 'recurring', record: tmpl };
+        Object.values(tmpl.occurrence_links || {}).forEach((txnId) => {
+            appendGraphEntry(graph.plansByTxn, txnId, plan);
+        });
+        Object.values(tmpl.occurrence_finance_docs || {}).forEach((docId) => {
+            appendGraphEntry(graph.plansByDoc, docId, plan);
+        });
+    });
+    return graph;
+};
+
+const planDocumentIds = (plan) => {
+    if (!plan?.record) return [];
+    if (plan.kind === 'oneoff') return [plan.record.finance_document_id].filter(Boolean);
+    return Object.values(plan.record.occurrence_finance_docs || {}).filter(Boolean);
+};
+
+/**
+ * Attachments reachable through the ledger ↔ bill/receipt ↔ expense-plan graph.
+ * The same file can be reachable from more than one side of that triangle, so
+ * storage keys are de-duplicated before display.
+ */
+const collectLedgerAttachments = (txn, graph = buildLedgerAttachmentGraph()) => {
+    if (!txn?.id) return [];
+    const txnId = String(txn.id);
+    const includedDocs = new Map();
+    const includedPlans = new Map();
+    const docQueue = [...(graph.docsByTxn.get(txnId) || [])];
+    const planQueue = [...(graph.plansByTxn.get(txnId) || [])];
+
+    if (txn._fromFinanceDocument) {
+        const docId = String(txn.finance_document_id || txnId.replace(/^fdoc:/, ''));
+        const doc = graph.docsById.get(docId);
+        if (doc) docQueue.push(doc);
+    }
+
+    while (docQueue.length || planQueue.length) {
+        while (docQueue.length) {
+            const doc = docQueue.pop();
+            if (!doc?.id || doc.status === 'void') continue;
+            const id = String(doc.id);
+            if (includedDocs.has(id)) continue;
+            includedDocs.set(id, doc);
+            (graph.plansByDoc.get(id) || []).forEach((plan) => planQueue.push(plan));
+        }
+        while (planQueue.length) {
+            const plan = planQueue.pop();
+            if (!plan?.record?.id) continue;
+            const key = `${plan.kind}:${plan.record.id}`;
+            if (includedPlans.has(key)) continue;
+            includedPlans.set(key, plan.record);
+            planDocumentIds(plan).forEach((docId) => {
+                const doc = graph.docsById.get(String(docId));
+                if (doc) docQueue.push(doc);
+            });
+        }
+    }
+
+    const out = [];
+    const seen = new Set();
+    const pushAll = (entries) => {
+        (entries || []).forEach((entry) => {
+            if (!entry) return;
+            const key = attachmentIdentity(entry);
+            if (key && seen.has(key)) return;
+            if (key) seen.add(key);
+            out.push(entry);
+        });
+    };
+    pushAll(directLedgerAttachments(txn));
+    includedDocs.forEach((doc) => pushAll(attachmentsOfRecord(doc)));
+    includedPlans.forEach((record) => pushAll(attachmentsOfRecord(record)));
+    return out;
+};
+
 /** Open linked bill/receipt for edit, or create/link when none. */
 export const openBillReceiptForLedgerTxn = async (txnId, triggerBtn = null) => {
+    const row = resolveLedgerRowSource(txnId);
+    const isPettyBucket = !!(row && (row.is_cash_float || isBankPettyFunding(row)));
     const docs = linkedFinanceDocsForTxn(txnId);
-    if (docs.length === 1) {
+    if (docs.length === 1 && !isPettyBucket) {
         window.openFinanceDocumentEdit?.(docs[0]);
         return;
     }
-    if (docs.length > 1) {
-        openLinkedBillsForLedgerTxn(txnId, { edit: true });
+    if (docs.length > 1 || (isPettyBucket && docs.length)) {
+        openLinkedBillsForLedgerTxn(txnId, isPettyBucket ? { edit: true, cashOutOnly: true, forceList: true } : { edit: true });
         return;
     }
 
@@ -124,23 +254,24 @@ export const openBillReceiptForLedgerTxn = async (txnId, triggerBtn = null) => {
     modal.hidden = false;
 };
 
+/** Cash-spend bills linked to a Petty Cash funding bucket (cheque bills excluded). */
+export const cashBillDocsForTxn = (txnId) =>
+    linkedFinanceDocsForTxn(txnId).filter((d) => {
+        if (d.kind !== 'OUT') return false;
+        // Cheque bills carry "Cheque: …" in notes; cash desk spends do not.
+        return !/^Cheque:\s*/i.test(String(d.notes || '').trim());
+    });
+
 /** Open the same Bills & receipts modal. If several are linked, pick one first. */
-export const openLinkedBillsForLedgerTxn = (txnId, { cashOutOnly = false, edit = false } = {}) => {
-    let docs = linkedFinanceDocsForTxn(txnId);
-    if (cashOutOnly) {
-        docs = docs.filter((d) => {
-            if (d.kind !== 'OUT') return false;
-            // Cheque bills carry "Cheque: …" in notes; cash desk spends do not.
-            return !/^Cheque:\s*/i.test(String(d.notes || '').trim());
-        });
-    }
+export const openLinkedBillsForLedgerTxn = (txnId, { cashOutOnly = false, edit = false, forceList = false } = {}) => {
+    let docs = cashOutOnly ? cashBillDocsForTxn(txnId) : linkedFinanceDocsForTxn(txnId);
     if (!docs.length) {
         alert(cashOutOnly
             ? 'No cash bills linked to this Petty Cash bucket yet.'
             : 'No bills or receipts linked to this ledger entry.');
         return;
     }
-    if (docs.length === 1) {
+    if (docs.length === 1 && !forceList) {
         if (edit) window.openFinanceDocumentEdit?.(docs[0]);
         else window.openFinanceDocumentView?.(docs[0]);
         return;
@@ -149,18 +280,18 @@ export const openLinkedBillsForLedgerTxn = (txnId, { cashOutOnly = false, edit =
     let modal = document.getElementById('fn-ledger-linked-bills-modal');
     if (!modal) {
         modal = document.createElement('div');
-        modal.id = 'ledger-linked-bills-modal';
+        modal.id = 'fn-ledger-linked-bills-modal';
         modal.className = 'fdoc-link-modal';
         modal.hidden = true;
         modal.innerHTML = `
           <div class="fdoc-link-modal__backdrop" data-linked-bills-close></div>
-          <div class="fdoc-link-modal__panel" role="dialog" aria-labelledby="ledger-linked-bills-title">
+          <div class="fdoc-link-modal__panel fdoc-link-modal__panel--bills" role="dialog" aria-labelledby="fn-ledger-linked-bills-title">
             <div class="fdoc-link-modal__head">
-              <h3 id="ledger-linked-bills-title" class="fa-panel__title" style="margin:0;">Linked bills &amp; receipts</h3>
+              <h3 id="fn-ledger-linked-bills-title" class="fa-panel__title" style="margin:0;">Linked bills &amp; receipts</h3>
               <button type="button" class="btn btn-outline btn--small" data-linked-bills-close>Close</button>
             </div>
-            <p class="fa-panel__hint" id="ledger-linked-bills-hint">Choose a bill/receipt to open in the same details form used on Bills &amp; receipts.</p>
-            <div id="ledger-linked-bills-list" class="fdoc-link-list"></div>
+            <p class="fa-panel__hint" id="fn-ledger-linked-bills-hint">Choose a bill/receipt to open in the same details form used on Bills &amp; receipts.</p>
+            <div id="fn-ledger-linked-bills-list" class="fdoc-link-list"></div>
           </div>`;
         document.body.appendChild(modal);
         modal.addEventListener('click', (e) => {
@@ -199,17 +330,67 @@ export const openLinkedBillsForLedgerTxn = (txnId, { cashOutOnly = false, edit =
 
     const list = document.getElementById('fn-ledger-linked-bills-list');
     if (list) {
-        list.innerHTML = docs.map((d) => {
+        const sorted = [...docs].sort((a, b) => {
+            const byDate = String(b.doc_date || '').localeCompare(String(a.doc_date || ''));
+            return byDate || String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        });
+        const total = sorted.reduce((sum, d) => sum + (parseFloat(d.amount) || 0), 0);
+        const rows = sorted.map((d) => {
             const date = d.doc_date
                 ? new Date(`${String(d.doc_date).slice(0, 10)}T12:00:00`).toLocaleDateString('en-GB', {
                     day: '2-digit', month: 'short', year: '2-digit',
                 })
                 : '—';
-            return `<button type="button" class="fdoc-link-row" data-open-doc="${esc(d.id)}">
-              <span class="fdoc-link-row__main">${esc(date)} · ${d.kind === 'IN' ? 'Income' : 'Expense'} · ${esc(categoryDisplayLabel(d.cat))} · ${formatMoney(d.amount)}</span>
-              <span class="fdoc-link-row__sub">${esc(d.vendor_name || d.description || '—')}</span>
-            </button>`;
+            const catKey = d.cat ? (normalizeCategoryKey(d.cat) || d.cat) : '';
+            const catLabel = catKey ? categoryDisplayLabel(catKey) : '';
+            const sub = String(d.sub_category || '').trim();
+            const catText = sub && sub.toLowerCase() !== catLabel.toLowerCase()
+                ? `${catLabel} · ${sub}`
+                : (catLabel || '—');
+            const pay = paymentInfo(d);
+            const payClass = pay.mode === 'cash'
+                ? 'fdoc-pay fdoc-pay--cash'
+                : pay.mode === 'cheque'
+                    ? 'fdoc-pay fdoc-pay--cheque'
+                    : pay.mode === 'online'
+                        ? 'fdoc-pay fdoc-pay--online'
+                        : (pay.mode === 'unpaid' ? 'fdoc-pay fdoc-pay--unpaid' : 'fdoc-pay');
+            const attachCount = Array.isArray(d.attachment_urls) ? d.attachment_urls.length : 0;
+            const attachCell = attachCount
+                ? `<span class="fdoc-att-count" title="${attachCount} file${attachCount === 1 ? '' : 's'} attached"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> ${attachCount}</span>`
+                : '<span class="ledger-linked-bills-empty">—</span>';
+            return `<tr class="fdoc-bucket-row" data-open-doc="${esc(d.id)}" title="Click to open this bill">
+              <td class="fdoc-bucket-col-date">${esc(date)}</td>
+              <td>${d.kind === 'IN' ? 'Income' : 'Expense'}</td>
+              <td>${esc(catText)}</td>
+              <td class="fdoc-bucket-col-particulars">${esc(formatVendorParticulars(d.vendor_name, d.description))}</td>
+              <td><span class="${payClass}">${esc(pay.label)}</span></td>
+              <td class="fdoc-attach-col">${attachCell}</td>
+              <td class="cash-float-amt">${formatMoney(d.amount)}</td>
+            </tr>`;
         }).join('');
+        list.innerHTML = `<div class="fa-table-wrap fdoc-bucket-table-wrap">
+          <table class="fa-pivot-table fdoc-bucket-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Category</th>
+                <th>Particulars</th>
+                <th>Payment</th>
+                <th class="fdoc-attach-col" title="Attachments" aria-label="Attachments"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></th>
+                <th class="cash-float-amt">Amount</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+            <tfoot>
+              <tr>
+                <td colspan="6">Total</td>
+                <td class="cash-float-amt">${formatMoney(total)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>`;
     }
     modal.hidden = false;
 };
@@ -463,6 +644,20 @@ const renderLedgerClassifyCell = (t, isIncome) => `
     </div>
   </div>`;
 
+/** Sort-only column header (no filter icon) — uses the excelColMenu label delegate. */
+const renderSortOnlyColHeader = (label, sortField, { numeric = false } = {}) => {
+    const sort = getLedgerSort();
+    const sorted = sort.field === sortField;
+    const arrow = sorted
+        ? `<i class="fa-solid ${sort.dir === 'asc' ? 'fa-arrow-up' : 'fa-arrow-down'} ledger-excel-col__sort-arrow ledger-excel-col__sort-arrow--on" aria-hidden="true"></i>`
+        : '<i class="fa-solid fa-arrow-up ledger-excel-col__sort-arrow" aria-hidden="true"></i>';
+    return `<span class="ledger-excel-col${numeric ? ' ledger-excel-col--num' : ''}"><button type="button"
+        class="ledger-excel-col__label ledger-excel-col__label--sortable${sorted ? ' ledger-excel-col__label--sorted' : ''}"
+        data-ledger-sort-toggle="${esc(sortField)}"
+        title="Sort by ${esc(label)} — click to reverse direction"
+        aria-label="Sort by ${esc(label)}">${esc(label)}${arrow}</button></span>`;
+};
+
 /** Ledger default is date desc — same-day rows are reversed vs passbook order. */
 const isLedgerDateSortDescending = () => {
     const { field, dir } = getLedgerSort();
@@ -511,7 +706,7 @@ const renderLedgerOrderButtons = (txnId, orderMeta) => {
 };
 
 /** Cash bill row from Financial Reports drill-down — editable like ledger (category drives the pivot). */
-const renderCashBillPivotRow = (raw, { visibleColumns }) => {
+const renderCashBillPivotRow = (raw, { visibleColumns, attachmentGraph }) => {
     const t = mergedTxn(raw);
     const isIncome = t.type === 'IN';
     const lineType = isIncome ? 'IN' : 'OUT';
@@ -519,6 +714,13 @@ const renderCashBillPivotRow = (raw, { visibleColumns }) => {
     const amtLabel = `${isIncome ? '+' : '−'}${formatMoney(t.amount)}`;
     const detail = t.description || t.vendor_name || '';
     const docId = t.finance_document_id || String(t.id || '').replace(/^fdoc:/, '');
+    const attachments = collectLedgerAttachments(t, attachmentGraph);
+    const attachmentsCell = attachments.length
+        ? `<button type="button" class="fdoc-attach-icon fdoc-attach-icon--count ledger-attachments-btn" data-ledger-attachments="${esc(t.id)}" title="${attachments.length} attachment(s) — click to preview" aria-label="Preview ${attachments.length} attachment(s)">
+            <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+            <span class="fdoc-attach-count">${attachments.length}</span>
+          </button>`
+        : '<span class="ledger-linked-bills-empty">—</span>';
     const emptyOrder = visibleColumns.rowOrder
         ? '<td class="bank-recon-table__cell bank-recon-table__cell--order"></td>'
         : '';
@@ -560,6 +762,7 @@ const renderCashBillPivotRow = (raw, { visibleColumns }) => {
         <span class="ledger-txn-chip ledger-txn-chip--wallet">CASH</span>
         <span class="ledger-recon-badge ledger-recon-badge--cash-bill" title="From Bills &amp; receipts (cash)">Cash bill</span>
       </td>` : ''}
+      <td class="bank-recon-table__cell bank-recon-table__cell--attachments">${attachmentsCell}</td>
       <td class="bank-recon-table__cell bank-recon-table__cell--bills">—</td>
       <td class="bank-recon-table__cell bank-recon-table__cell--actions">
         <div class="bank-recon-row-actions">
@@ -609,7 +812,7 @@ const renderPassbookBalanceCell = ({
 
 const renderLedgerRow = (raw, {
     formatTxnDetail,
-    getAllAttachmentPaths,
+    attachmentGraph,
     visibleColumns,
     runningBalances,
     needsOpening,
@@ -619,7 +822,7 @@ const renderLedgerRow = (raw, {
     balancesTrusted = true,
 }) => {
     if (raw?._fromFinanceDocument) {
-        return renderCashBillPivotRow(raw, { visibleColumns });
+        return renderCashBillPivotRow(raw, { visibleColumns, attachmentGraph });
     }
     const t = mergedTxn(raw);
     const isIncome = t.type === 'IN';
@@ -633,11 +836,15 @@ const renderLedgerRow = (raw, {
     const reconBadge = reconciled
         ? '<span class="ledger-recon-badge" title="Reconciled to bank statement">Reconciled</span>'
         : (isBank ? '<span class="ledger-recon-badge ledger-recon-badge--open">Unreconciled</span>' : '');
-    const attachmentPaths = getAllAttachmentPaths ? getAllAttachmentPaths(raw) : [];
-    const receiptBtn = attachmentPaths.length
-        ? `<button class="btn btn-outline btn--small btn--icon" type="button" title="View attachment(s)" onclick="window.viewReceipts('${t.id}')"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>`
-        : '';
-    const linkedDocs = linkedFinanceDocsForTxn(t.id);
+    const attachments = collectLedgerAttachments(t, attachmentGraph);
+    const attachmentsCell = attachments.length
+        ? `<button type="button" class="fdoc-attach-icon fdoc-attach-icon--count ledger-attachments-btn" data-ledger-attachments="${esc(t.id)}" title="${attachments.length} attachment(s) — click to preview" aria-label="Preview ${attachments.length} attachment(s)">
+            <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+            <span class="fdoc-attach-count">${attachments.length}</span>
+          </button>`
+        : '<span class="ledger-linked-bills-empty">—</span>';
+    const isPettyBucket = !!(t.is_cash_float || isBankPettyFunding(t));
+    const linkedDocs = isPettyBucket ? cashBillDocsForTxn(t.id) : linkedFinanceDocsForTxn(t.id);
     const linkedBillsCell = linkedDocs.length
         ? `<button type="button" class="btn btn--icon ledger-linked-bills-btn" data-txn="${t.id}" title="${linkedDocs.length} linked bill(s)/receipt(s)" aria-label="View linked bills">
             <i class="fa-solid fa-file-invoice" aria-hidden="true"></i>
@@ -709,10 +916,10 @@ const renderLedgerRow = (raw, {
         ${reportsBadge}
         ${reconBadge}
       </td>` : ''}
+      <td class="bank-recon-table__cell bank-recon-table__cell--attachments">${attachmentsCell}</td>
       <td class="bank-recon-table__cell bank-recon-table__cell--bills">${linkedBillsCell}</td>
       <td class="bank-recon-table__cell bank-recon-table__cell--actions">
         <div class="bank-recon-row-actions">
-          ${receiptBtn}
           <button type="button" class="btn btn-outline btn--small btn--icon ledger-cash-float-btn${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? ' ledger-cash-float-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.is_cash_float ? 'Remove from Petty Cash float buckets' : (t.exclude_from_cash_float ? 'Add back to Petty Cash float buckets' : 'Mark as cash float (Petty Cash funding)')}" aria-label="Cash float">${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? '<i class="fa-solid fa-wallet" aria-hidden="true"></i>' : '<i class="fa-regular fa-wallet" aria-hidden="true"></i>'}</button>
           <button type="button" class="btn btn-outline btn--small btn--icon ledger-exclude-btn ${t.exclude_from_reports ? 'ledger-exclude-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.exclude_from_reports ? 'Include back in reports' : 'Omit from reports (stays in ledger + bank balance)'}" aria-label="Toggle report exclusion">${t.exclude_from_reports ? '<i class="fa-solid fa-eye-slash" aria-hidden="true"></i>' : '<i class="fa-solid fa-eye" aria-hidden="true"></i>'}</button>
           <button type="button" class="btn btn-outline btn--small btn--icon ledger-bill-btn" data-cap="accounts.bills_enter" data-txn="${t.id}" title="Bill / receipt — create, link, or edit" aria-label="Bill or receipt"><i class="fa-solid fa-file-invoice" aria-hidden="true"></i></button>
@@ -891,7 +1098,7 @@ function ledgerRunningBalancesForDisplay(txns = null) {
     return live;
 }
 
-export const renderEditableLedgerRows = (txns, { formatTxnDetail, getAllAttachmentPaths }) => {
+export const renderEditableLedgerRows = (txns, { formatTxnDetail }) => {
     const list = document.getElementById('fn-cash-ledger-items');
     if (!list) return;
 
@@ -915,7 +1122,6 @@ export const renderEditableLedgerRows = (txns, { formatTxnDetail, getAllAttachme
         : ' title="Passbook = bank statement balance; (calc) = ledger running balance from opening + movements"';
     const rowOpts = {
         formatTxnDetail,
-        getAllAttachmentPaths,
         visibleColumns,
         runningBalances,
         needsOpening: opening.amount == null,
@@ -936,6 +1142,7 @@ export const renderEditableLedgerRows = (txns, { formatTxnDetail, getAllAttachme
         const vendorDatalist = (fnFinances().vendors || [])
             .map((v) => `<option value="${esc(v.name)}">`).join('');
 
+        rowOpts.attachmentGraph = buildLedgerAttachmentGraph();
         const rows = txns.map((raw) => renderLedgerRow(raw, rowOpts)).join('');
 
         mountLedgerColumnsPicker(visibleColumns);
@@ -959,6 +1166,7 @@ export const renderEditableLedgerRows = (txns, { formatTxnDetail, getAllAttachme
                 <th class="bank-recon-table__th--type">${renderExcelColHeader('Type', { filterKey: 'type', sortField: 'type' })}</th>
                 <th class="bank-recon-table__th--classify">${renderExcelColHeader('Category / vendor', { filterKey: 'cat', sortField: 'cat' })}</th>
                 ${visibleColumns.wallet ? `<th class="bank-recon-table__th--ledger">${renderExcelColHeader('Ledger', { filterKey: 'wallet', sortField: 'wallet' })}</th>` : ''}
+                <th class="bank-recon-table__th--attachments" title="Attachments from this ledger row, linked bills/receipts, and linked expense-plan items">${renderSortOnlyColHeader('Files', 'files')}</th>
                 <th class="bank-recon-table__th--bills" title="Bills & receipts linked to this ledger row">${renderExcelColHeader('Bills', { filterKey: 'bills', sortField: 'bills' })}</th>
                 <th class="bank-recon-table__th--actions"></th>
               </tr>
@@ -1299,7 +1507,7 @@ const applyBulkToSelected = () => {
     );
 };
 
-const LEDGER_EVENTS_VERSION = 'ledger-events-v10';
+const LEDGER_EVENTS_VERSION = 'ledger-events-v11';
 
 export const wireLedgerTableEvents = () => {
     syncLedgerBulkBar();
@@ -1435,10 +1643,32 @@ export const wireLedgerTableEvents = () => {
             return;
         }
 
+        const attachmentsBtn = e.target.closest('[data-ledger-attachments]');
+        if (attachmentsBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const txnId = attachmentsBtn.dataset.ledgerAttachments;
+            const source = resolveLedgerRowSource(txnId);
+            const entries = collectLedgerAttachments(source);
+            if (!entries.length) {
+                alert('No attachments for this ledger row.');
+                return;
+            }
+            if (typeof window.viewAttachmentGallery === 'function') {
+                await window.viewAttachmentGallery(entries, 0);
+            }
+            return;
+        }
+
         const linkedBillsBtn = e.target.closest('.ledger-linked-bills-btn');
         if (linkedBillsBtn) {
             e.preventDefault();
-            openLinkedBillsForLedgerTxn(linkedBillsBtn.dataset.txn);
+            const txnId = linkedBillsBtn.dataset.txn;
+            const row = resolveLedgerRowSource(txnId);
+            // Petty Cash funding lines are buckets of cash bills — always show
+            // the bucket list first (never jump straight into one bill).
+            const isPettyBucket = !!(row && (row.is_cash_float || isBankPettyFunding(row)));
+            openLinkedBillsForLedgerTxn(txnId, isPettyBucket ? { cashOutOnly: true, forceList: true } : {});
             return;
         }
         const billBtn = e.target.closest('.ledger-bill-btn');

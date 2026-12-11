@@ -6,17 +6,20 @@ import { goToLogin } from '../authRedirect.js';
 import { hydrateWorkspaceSession } from '../appShell/workspaceBoot.js';
 
 export async function bootResidentsApp(opts = {}) {
+    // No auth-session preflight: the JWT cookie rides on every /api call and
+    // workspace-boot validates it server-side — a 401 there is the auth failure.
+    let ctx;
     try {
-        const res = await fetch('/api/auth-session', { credentials: 'include' });
-        if (!res.ok) throw new Error('auth');
-    } catch {
-        goToLogin('Sign in required.', {
-            next: `${window.location.pathname}${window.location.search || ''}`,
-        });
-        return null;
+        ({ ctx } = await hydrateWorkspaceSession());
+    } catch (err) {
+        if (err?.status === 401 || err?.status === 403) {
+            goToLogin('Sign in required.', {
+                next: `${window.location.pathname}${window.location.search || ''}`,
+            });
+            return null;
+        }
+        throw err;
     }
-
-    const { ctx } = await hydrateWorkspaceSession();
 
     document.documentElement.dataset.mpaApp = '1';
     document.documentElement.dataset.residentsApp = '1';

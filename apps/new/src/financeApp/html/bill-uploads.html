@@ -1,0 +1,83 @@
+<div id="fn-subview-bill-uploads" class="fdoc-subview" style="padding: 0;">
+  <a href="/finance/docs.html" class="fn-bu-back">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Bills &amp; receipts
+  </a>
+  <div class="raised-page-toolbar">
+    <div class="raised-page-toolbar__left">
+      <div>
+        <h3 class="fa-panel__title" style="margin:0;">AI bill uploads
+          <span class="fa-info-anchor">
+            <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-bu-info-tip" title="About AI bill uploads">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span class="sr-only">About AI bill uploads</span>
+            </button>
+            <span class="fa-info-tip" id="fn-bu-info-tip" hidden role="tooltip">
+              Drop bill or receipt files here — AI reads amount, tax, vendor, date and invoice number.
+              Then create a new bill from the extracted data or attach the file to an existing bill.
+            </span>
+          </span>
+        </h3>
+      </div>
+      <p id="fn-bu-meta" class="raised-page-meta"></p>
+    </div>
+    <div class="raised-page-toolbar__actions">
+      <button type="button" class="btn btn-outline btn--small" id="fn-bu-refresh-btn" title="Refresh">
+        <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="btn btn-primary btn--small" id="fn-bu-upload-btn">
+        <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Upload bills
+      </button>
+      <input type="file" id="fn-bu-file-input" accept="image/*,application/pdf" multiple hidden />
+    </div>
+  </div>
+
+  <div class="fn-bu-dropzone" id="fn-bu-dropzone">
+    <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+    <span>Drop bill or receipt files here — or use <strong>Upload bills</strong></span>
+    <span class="fn-bu-dropzone__hint">Images or PDFs · each file is parsed by AI, then you file it as a bill</span>
+  </div>
+
+  <div id="fn-bu-list" class="fn-bu-list"></div>
+  <p id="fn-bu-empty" class="raised-page-meta" style="padding: 1.5rem; text-align: center;" hidden>
+    No uploads yet — files you drop here will appear with their AI-extracted details.
+  </p>
+
+  <div class="modal-backdrop" id="fn-bu-attach-modal">
+    <div class="modal-content fn-bu-attach-modal">
+      <div class="expense-modal__header">
+        <div>
+          <h2>Attach to existing bill</h2>
+          <p id="fn-bu-attach-desc">Select the bill this file belongs to.</p>
+          <p class="fn-bu-dim" style="font-size:0.75rem;margin-top:0.15rem;">You can select multiple bills — the file attaches to each.</p>
+          <div class="fn-bu-attach-context" id="fn-bu-attach-context" hidden></div>
+        </div>
+        <button type="button" class="btn btn-outline expense-modal__close" id="fn-bu-attach-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="fn-bu-attach-toolbar">
+        <input type="text" id="fn-bu-attach-search" placeholder="Search vendor, description, category, amount…" autocomplete="off" />
+      </div>
+      <div class="fn-bu-attach-table-wrap fa-table-wrap">
+        <table class="fa-pivot-table fn-bu-attach-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Vendor</th>
+              <th>Description</th>
+              <th>Category</th>
+              <th style="text-align:right;">Amount</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="fn-bu-attach-rows"></tbody>
+        </table>
+        <p class="fn-bu-dim" id="fn-bu-attach-none" style="padding:0.9rem;" hidden>No matching bills.</p>
+      </div>
+      <div class="fn-bu-attach-footer">
+        <span id="fn-bu-attach-selected" class="fn-bu-dim"></span>
+        <button type="button" class="btn btn-primary" id="fn-bu-attach-confirm" disabled>
+          <i class="fa-solid fa-link" aria-hidden="true"></i> Attach file
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

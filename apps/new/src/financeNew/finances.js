@@ -471,6 +471,97 @@ const hydrateSavedAttachmentThumbs = async (preview, items, gen) => {
     }));
 };
 
+let lastBillAttachItems = [];
+let billAttachViewerObjectUrl = null;
+let billAttachViewerGen = 0;
+let billExpandWired = false;
+
+const revokeBillAttachViewerUrl = () => {
+    if (billAttachViewerObjectUrl) {
+        try { URL.revokeObjectURL(billAttachViewerObjectUrl); } catch { /* ignore */ }
+        billAttachViewerObjectUrl = null;
+    }
+};
+
+/** Large inline preview of the selected attachment inside the bill modal's left panel. */
+const renderBillAttachViewer = async () => {
+    const viewer = document.getElementById('bill-attach-viewer');
+    const stage = document.getElementById('bill-attach-stage');
+    const nameEl = document.getElementById('bill-attach-name');
+    const expandBtn = document.getElementById('bill-attach-expand');
+    if (!viewer || !stage) return;
+
+    const items = lastBillAttachItems || [];
+    let sel = items.find((it) => it.key === portalState.billAttachSelectedKey) || null;
+    if (!sel) sel = items[0] || null;
+    portalState.billAttachSelectedKey = sel?.key || null;
+
+    if (!sel) {
+        viewer.hidden = true;
+        stage.innerHTML = '';
+        revokeBillAttachViewerUrl();
+        return;
+    }
+
+    viewer.hidden = false;
+    if (nameEl) {
+        const bytes = sel.saved ? (sel.billAtt?.bytes || 0) : (sel.file?.size || 0);
+        const sizeText = bytes
+            ? ` (${bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`})`
+            : '';
+        nameEl.textContent = `${sel.label || ''}${sizeText}`;
+        nameEl.title = sel.label || '';
+    }
+    if (expandBtn) expandBtn.hidden = false;
+
+    const gen = ++billAttachViewerGen;
+    stage.innerHTML = '<span class="bill-attach-viewer__loading"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i></span>';
+
+    revokeBillAttachViewerUrl();
+    let url = null;
+    if (sel.saved) {
+        const source = resolveAttachmentThumbSource(sel);
+        if (source) {
+            try { url = await resolveReceiptUrl(source); } catch { url = null; }
+        }
+    } else if (sel.file) {
+        url = URL.createObjectURL(sel.file);
+        billAttachViewerObjectUrl = url;
+    }
+
+    if (gen !== billAttachViewerGen) return;
+    if (!url) {
+        stage.innerHTML = '<span class="bill-attach-viewer__empty"><i class="fa-solid fa-file-circle-xmark" aria-hidden="true"></i> Preview unavailable — use the expand button to try the full viewer</span>';
+        return;
+    }
+    const content = sel.kind === 'pdf'
+        ? `<iframe class="bill-attach-viewer__frame" src="${url}" title="${(sel.label || 'PDF').replace(/"/g, '&quot;')}"></iframe>`
+        : `<img class="bill-attach-viewer__img" src="${url}" alt="${(sel.label || 'Attachment').replace(/"/g, '&quot;')}" />`;
+    // Transparent click-catcher above the content: clicking the preview opens the
+    // full viewer. Essential for PDFs — clicks inside an iframe never reach the page.
+    stage.innerHTML = `${content}<div class="bill-attach-viewer__clickcatcher" title="Click to open full viewer" role="button" aria-label="Open full viewer"></div>`;
+};
+
+const markBillAttachCardSelected = () => {
+    const preview = receiptPreviewHost();
+    if (!preview) return;
+    preview.querySelectorAll('.expense-attach-card').forEach((card) => {
+        card.classList.toggle('expense-attach-card--selected', card.dataset.attachItemKey === portalState.billAttachSelectedKey);
+    });
+};
+
+const openBillAttachGalleryAtSelection = () => {
+    const items = lastBillAttachItems || [];
+    const sel = items.find((it) => it.key === portalState.billAttachSelectedKey);
+    if (!sel) return;
+    const gallery = [
+        ...(portalState.billKeepAttachments || []),
+        ...(portalState.pendingReceiptFiles || []),
+    ];
+    const idx = items.indexOf(sel);
+    void window.viewAttachmentGallery?.(gallery, idx >= 0 ? idx : 0);
+};
+
 const renderReceiptUI = () => {
     const isBill = portalState.cashSaveTarget === 'bill';
     // Ledger lines no longer host direct receipt uploads — bills & receipts hold attachments.
@@ -487,6 +578,7 @@ const renderReceiptUI = () => {
 
     const keptBill = portalState.billKeepAttachments || [];
     const pending = portalState.pendingReceiptFiles || [];
+    const linkedPool = collectLinkedAttachmentsForDoc(portalState.billEditingDoc);
     const items = [
         ...keptBill.map((att, i) => {
             const label = billAttachmentLabel(att, i);
@@ -500,6 +592,20 @@ const renderReceiptUI = () => {
                 billKey: key,
             };
         }),
+        ...linkedPool.map((att, i) => {
+            const label = billAttachmentLabel(att.entry, i);
+            const key = billAttachmentKey(att.entry);
+            return {
+                key: `linked-${i}-${key}`,
+                label,
+                kind: isAttachmentPdf(label, key) ? 'pdf' : 'image',
+                saved: true,
+                linked: true,
+                linkedFrom: att.sourceLabel,
+                billAtt: att.entry,
+                billKey: key,
+            };
+        }),
         ...pending.map((file, i) => ({
             key: `new-${i}-${file.name}-${file.size}`,
             label: file.name,
@@ -509,7 +615,17 @@ const renderReceiptUI = () => {
         })),
     ];
 
+    const countEl = document.getElementById('bill-attach-count');
+    const docsSection = document.getElementById('bill-documents-section');
+    const emptyNote = document.getElementById('bill-attach-empty-note');
+    if (docsSection) docsSection.classList.toggle('bill-docs--empty', !items.length);
+    document.getElementById('cash-modal')?.classList.toggle('cash-modal--has-attachments', items.length > 0);
+    if (emptyNote) emptyNote.hidden = !(items.length === 0 && portalState.billModalReadOnly);
     if (!items.length) {
+        lastBillAttachItems = [];
+        portalState.billAttachSelectedKey = null;
+        if (countEl) countEl.hidden = true;
+        void renderBillAttachViewer();
         if (preview) {
             preview.hidden = true;
             preview.innerHTML = '';
@@ -519,6 +635,12 @@ const renderReceiptUI = () => {
             list.innerHTML = '';
         }
         return;
+    }
+
+    lastBillAttachItems = items;
+    if (countEl) {
+        countEl.textContent = `(${items.length} file${items.length === 1 ? '' : 's'})`;
+        countEl.hidden = false;
     }
 
     if (list) {
@@ -549,45 +671,60 @@ const renderReceiptUI = () => {
             removeAttr = `data-remove-file="${encodeURIComponent(item.label)}::${item.file?.size || 0}"`;
         }
 
-        const badge = item.saved ? '' : '<span class="expense-attach-card__new">New</span>';
+        const badge = item.linked ? '' : item.saved ? '' : '<span class="expense-attach-card__new">New</span>';
+        const linkedChip = item.linked
+            ? `<span class="expense-attach-card__linked" title="Attached on the ${item.linkedFrom || 'linked record'} — shown here because the records are linked">linked</span>`
+            : '';
         const loadingClass = item.saved && item.kind === 'image' ? ' expense-attach-card__thumb--loading' : '';
-        return `<article class="expense-attach-card" ${viewAttr} title="${item.label.replace(/"/g, '&quot;')}">
+        const removeBtn = item.linked ? '' : `<button type="button" class="expense-attach-card__remove" ${removeAttr} aria-label="Remove ${item.label}">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>`;
+        return `<article class="expense-attach-card${item.linked ? ' expense-attach-card--linked' : ''}" data-attach-item-key="${item.key.replace(/"/g, '&quot;')}" ${viewAttr} title="${item.label.replace(/"/g, '&quot;')}">
           <div class="expense-attach-card__thumb${loadingClass}">${thumb}${badge}</div>
           <div class="expense-attach-card__meta">
             <span class="expense-attach-card__name">${item.label}</span>
-            <button type="button" class="expense-attach-card__remove" ${removeAttr} aria-label="Remove ${item.label}">
-              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-            </button>
+            ${linkedChip}
+            ${removeBtn}
           </div>
         </article>`;
     }).join('');
 
-    preview.querySelectorAll('[data-view-bill-key]').forEach((el) => {
+    preview.querySelectorAll('.expense-attach-card[data-attach-item-key]').forEach((el) => {
         el.addEventListener('click', (e) => {
             if (e.target.closest('[data-remove-bill-key], [data-remove-file]')) return;
-            void viewBillAttachment(
-                decodeURIComponent(el.dataset.viewBillKey),
-                portalState.billKeepAttachments || [],
-            );
+            portalState.billAttachSelectedKey = el.dataset.attachItemKey;
+            markBillAttachCardSelected();
+            void renderBillAttachViewer();
+            openBillAttachGalleryAtSelection();
         });
     });
-    preview.querySelectorAll('[data-view-file]').forEach((el) => {
-        el.addEventListener('click', (e) => {
-            if (e.target.closest('[data-remove-bill-key], [data-remove-file]')) return;
-            const token = decodeURIComponent(el.dataset.viewFile);
-            const [name, sizeStr] = token.split('::');
-            const size = parseInt(sizeStr, 10);
-            const file = (portalState.pendingReceiptFiles || []).find((f) => f.name === name && f.size === size);
-            if (file) {
-                const gallery = [
-                    ...(portalState.billKeepAttachments || []),
-                    ...(portalState.pendingReceiptFiles || []),
-                ];
-                const start = gallery.findIndex((g) => g === file || (g instanceof File && g.name === file.name && g.size === file.size));
-                void window.viewAttachmentGallery?.(gallery, start >= 0 ? start : 0);
-            }
+    if (!billExpandWired) {
+        billExpandWired = true;
+        document.getElementById('bill-attach-expand')?.addEventListener('click', () => openBillAttachGalleryAtSelection());
+        // Clicking the preview itself opens the full gallery viewer (zoom etc.) —
+        // except inside the PDF iframe, where clicks belong to the document.
+        document.getElementById('bill-attach-stage')?.addEventListener('click', (e) => {
+            if (e.target.closest('iframe')) return;
+            openBillAttachGalleryAtSelection();
         });
-    });
+        // Add file menu — Choose files / Take photo
+        const addMenu = document.getElementById('bill-attach-add-menu');
+        document.getElementById('bill-attach-add-btn')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (addMenu) addMenu.hidden = !addMenu.hidden;
+        });
+        document.addEventListener('click', (e) => {
+            if (addMenu && !addMenu.hidden && !e.target.closest('.bill-attach-add')) addMenu.hidden = true;
+        });
+        document.getElementById('bill-attach-choose-files')?.addEventListener('click', () => {
+            if (addMenu) addMenu.hidden = true;
+            document.getElementById('cash-bill')?.click();
+        });
+        document.getElementById('bill-attach-take-photo')?.addEventListener('click', () => {
+            if (addMenu) addMenu.hidden = true;
+            document.getElementById('cash-bill-camera')?.click();
+        });
+    }
     preview.querySelectorAll('[data-remove-bill-key]').forEach((btn) => {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -611,18 +748,12 @@ const renderReceiptUI = () => {
         });
     });
 
+    if (!items.find((it) => it.key === portalState.billAttachSelectedKey)) {
+        portalState.billAttachSelectedKey = items[0]?.key || null;
+    }
+    markBillAttachCardSelected();
+    void renderBillAttachViewer();
     void hydrateSavedAttachmentThumbs(preview, items, gen);
-};
-
-const viewBillAttachment = async (key, allEntries = null) => {
-    const entries = Array.isArray(allEntries) && allEntries.length
-        ? allEntries
-        : (portalState.billKeepAttachments?.length ? portalState.billKeepAttachments : (key ? [key] : []));
-    if (!entries.length) return;
-    const idx = key
-        ? Math.max(0, entries.findIndex((a) => billAttachmentKey(a) === key || a === key))
-        : 0;
-    await window.viewAttachmentGallery?.(entries, idx >= 0 ? idx : 0);
 };
 
 const resetBankProofUI = (existingPaths = []) => {
@@ -747,6 +878,11 @@ export const initExpenseModal = () => {
             tax: document.getElementById('cash-tax-amt'),
             total: taxTotal,
         });
+        // Auto-computed writes don't fire input events — resync the hero after any tax-table interaction.
+        ['cash-taxable-amt', 'cash-tax-pct', 'cash-tax-amt', 'cash-amt'].forEach((id) => {
+            document.getElementById(id)?.addEventListener('input', () => setTimeout(syncBillAmountHero, 0));
+            document.getElementById(id)?.addEventListener('change', () => setTimeout(syncBillAmountHero, 0));
+        });
     }
 
     const billPayPills = document.getElementById('bill-payment-pills');
@@ -862,7 +998,9 @@ export const initExpenseModal = () => {
         initExpenseModal._escWired = true;
         document.addEventListener('keydown', (e) => {
             if (e.key !== 'Escape') return;
-            // Receipt viewer handles its own Escape
+            // Receipt viewer handles its own Escape — either still open, or it
+            // already consumed this same keypress (handlers share one event).
+            if (e.__receiptViewerHandled) return;
             if (document.getElementById('receipt-modal')?.classList.contains('active')) return;
             // Open combobox menus handle Escape first via stopPropagation when focused
             const cash = document.getElementById('cash-modal');
@@ -1393,6 +1531,11 @@ const wireReceiptViewerControls = () => {
     document.addEventListener('keydown', (e) => {
         if (!document.getElementById('receipt-modal')?.classList.contains('active')) return;
         if (e.key === 'Escape') {
+            // Mark the event: this handler may run before the cash modal's own
+            // Escape listener, and once the viewer closes its guard can no longer
+            // tell the viewer was open — the marker keeps the bill modal open.
+            e.__receiptViewerHandled = true;
+            e.preventDefault();
             window.closeReceiptViewer();
             return;
         }
@@ -1842,12 +1985,90 @@ const billAttachmentLabel = (entry, i = 0) => {
     return String(entry || '').split('/').pop() || `file-${i + 1}`;
 };
 
-const resetBillAttachmentUI = (attachments = []) => {
+/**
+ * Attachments pooled from records linked to this bill — the mirror image of the
+ * ledger's attachment graph. When a voucher is linked to a ledger entry, the
+ * ledger line's own files (receipts, bank proofs), sibling vouchers on the same
+ * payment, and linked expense-plan files all describe the same economic event,
+ * so the bill modal shows them as a common pool. Dedupe by storage key is the
+ * circular-reference guard: files referenced from several sides appear once.
+ * Pooled entries are display-only — they belong to the other record, so they
+ * render without a remove button and never save back onto this voucher.
+ */
+const collectLinkedAttachmentsForDoc = (doc) => {
+    if (!doc?.id) return [];
+    const docs = fnFinances().financeDocuments || [];
+    const txns = fnFinances().txns || [];
+    const oneOffs = fnFinances().expensePlanItems || [];
+    const recurring = fnFinances().expensePlanRecurring || [];
+    const docId = String(doc.id);
+    const txnId = doc.transaction_id || doc.ledgerEntryId || null;
+
+    const out = [];
+    const seen = new Set(
+        (Array.isArray(doc.attachment_urls) ? doc.attachment_urls : []).map(billAttachmentKey).filter(Boolean),
+    );
+    const pushEntries = (entries, sourceLabel) => {
+        (entries || []).filter(Boolean).forEach((entry) => {
+            const key = billAttachmentKey(entry);
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            out.push({ entry, sourceLabel });
+        });
+    };
+    const directLedgerAttachments = (txn) => {
+        const receipts = Array.isArray(txn.receipt_urls) && txn.receipt_urls.length
+            ? txn.receipt_urls
+            : (txn.receipt_url ? [txn.receipt_url] : []);
+        const proofs = Array.isArray(txn.bank_proof_urls) ? txn.bank_proof_urls : [];
+        return [...receipts, ...proofs].filter(Boolean);
+    };
+
+    const txn = txnId ? txns.find((t) => String(t.id) === String(txnId)) : null;
+    if (txn) pushEntries(directLedgerAttachments(txn), 'ledger entry');
+
+    if (txnId) {
+        docs.forEach((other) => {
+            if (!other?.id || String(other.id) === docId || other.status === 'void') return;
+            if (String(other.transaction_id || other.ledgerEntryId || '') === String(txnId)) {
+                pushEntries(other.attachment_urls, 'linked bill');
+            }
+        });
+    }
+
+    oneOffs.forEach((item) => {
+        if (!item?.id) return;
+        if (String(item.finance_document_id || '') === docId
+            || (txnId && String(item.transaction_id || '') === String(txnId))) {
+            pushEntries(item.attachment_urls, 'expense plan');
+        }
+    });
+    recurring.forEach((tmpl) => {
+        if (!tmpl?.id) return;
+        const docIds = Object.values(tmpl.occurrence_finance_docs || {}).map(String);
+        const txnIds = Object.values(tmpl.occurrence_links || {}).map(String);
+        if (docIds.includes(docId) || (txnId && txnIds.includes(String(txnId)))) {
+            pushEntries(tmpl.attachment_urls, 'expense plan');
+        }
+    });
+    return out;
+};
+
+const resetBillAttachmentUI = (attachments = [], { doc = null } = {}) => {
     portalState.billKeepAttachments = Array.isArray(attachments) ? [...attachments] : [];
+    portalState.billEditingDoc = doc;
     portalState.pendingReceiptFiles = [];
     portalState.pendingReceiptPaths = [];
     portalState.originalReceiptPaths = [];
     renderReceiptUI();
+};
+
+/** Mirror the total input into the big hero number in the bill amount card. */
+const syncBillAmountHero = () => {
+    const el = document.getElementById('bill-amount-hero-value');
+    if (!el) return;
+    const v = parseFloat(document.getElementById('cash-amt')?.value) || 0;
+    el.textContent = `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
 
 const applyCashModalChrome = ({ isIncome, isBill }) => {
@@ -1875,6 +2096,7 @@ const applyCashModalChrome = ({ isIncome, isBill }) => {
 
     modal?.classList.toggle('cash-modal--bill', !!isBill);
     modal?.classList.toggle('cash-modal--ledger', !isBill);
+    syncBillAmountHero();
 
     if (isBill && !isIncome) {
         if (expenseVendorLabel) {
@@ -1926,7 +2148,7 @@ const applyCashModalChrome = ({ isIncome, isBill }) => {
 
     if (billPay) {
         billPay.hidden = !isBill;
-        billPay.style.display = isBill ? 'block' : 'none';
+        billPay.style.removeProperty('display');
     }
 
     if (isBill && docsTitle && docsDesc) {
@@ -2052,7 +2274,7 @@ bindFinanceNewWindow('openExpense', (wallet = 'CASH', { asBill = true } = {}) =>
         document.getElementById('cash-modal-desc').textContent = 'Fill details from the invoice, mark paid or unpaid, and attach invoice or payment proof.';
         document.getElementById('save-cash-btn').textContent = 'Save bill';
         syncBillPaymentUI('unpaid');
-        resetBillAttachmentUI([]);
+        resetBillAttachmentUI([], { doc: null });
     } else {
         document.getElementById('cash-modal-title').textContent = 'Add Expense';
         document.getElementById('cash-modal-desc').textContent = 'Record money spent from petty cash or the bank account.';
@@ -2060,7 +2282,7 @@ bindFinanceNewWindow('openExpense', (wallet = 'CASH', { asBill = true } = {}) =>
     }
 
     openExpenseFormDefaults(wallet);
-    if (asBill) resetBillAttachmentUI([]);
+    if (asBill) resetBillAttachmentUI([], { doc: null });
     applyCashModalChrome({ isIncome: false, isBill: asBill });
     setBillModalReadOnly(false);
     modal.classList.add('active');
@@ -2088,7 +2310,7 @@ bindFinanceNewWindow('openIncome', (wallet = 'CASH', { asBill = true } = {}) => 
         document.getElementById('cash-modal-desc').textContent = 'Fill details from the receipt, mark how money arrived, and attach files if needed.';
         document.getElementById('save-cash-btn').textContent = 'Save receipt';
         syncBillPaymentUI('cash');
-        resetBillAttachmentUI([]);
+        resetBillAttachmentUI([], { doc: null });
     } else {
         document.getElementById('cash-modal-title').textContent = 'Record Income';
         document.getElementById('cash-modal-desc').textContent = 'Top up petty cash or record money received into the bank.';
@@ -2096,7 +2318,7 @@ bindFinanceNewWindow('openIncome', (wallet = 'CASH', { asBill = true } = {}) => 
     }
 
     openIncomeFormDefaults(wallet);
-    if (asBill) resetBillAttachmentUI([]);
+    if (asBill) resetBillAttachmentUI([], { doc: null });
     applyCashModalChrome({ isIncome: true, isBill: asBill });
     setBillModalReadOnly(false);
     modal.classList.add('active');
@@ -2109,6 +2331,8 @@ bindFinanceNewWindow('openBillIncome', () => window.openIncome('CASH', { asBill:
 /** Edit / view an existing finance document in the same Add bill / Add receipt modal. */
 bindFinanceNewWindow('openFinanceDocumentEdit', (doc, { readOnly = false } = {}) => {
     if (!doc) return;
+    // Bills are always opened editable — readOnly view mode is retired for now.
+    readOnly = false;
     const modal = document.getElementById('cash-modal');
     if (!modal) return;
     const isIncome = doc.kind === 'IN';
@@ -2125,10 +2349,10 @@ bindFinanceNewWindow('openFinanceDocumentEdit', (doc, { readOnly = false } = {})
         document.getElementById('cash-modal-title').textContent = isIncome ? 'Receipt details' : 'Bill details';
         document.getElementById('cash-modal-desc').textContent = 'Same form as Bills & receipts. Switch to Edit to make changes.';
     } else {
-        document.getElementById('cash-modal-title').textContent = isIncome ? 'Edit receipt' : 'Edit bill';
+        document.getElementById('cash-modal-title').textContent = isIncome ? 'Receipt details' : 'Bill details';
         document.getElementById('cash-modal-desc').textContent = isIncome
             ? 'Update this receipt. Change payment status or add files if needed.'
-            : 'Update category and payment status. Attach invoice or payment proof in Attachments.';
+            : 'Update details, payment status, or attachments — everything is editable.';
         document.getElementById('save-cash-btn').textContent = 'Save changes';
     }
 
@@ -2176,7 +2400,7 @@ bindFinanceNewWindow('openFinanceDocumentEdit', (doc, { readOnly = false } = {})
         paidOn: pay.paidOn || '',
     });
 
-    resetBillAttachmentUI(Array.isArray(doc.attachment_urls) ? doc.attachment_urls : []);
+    resetBillAttachmentUI(Array.isArray(doc.attachment_urls) ? doc.attachment_urls : [], { doc });
     applyCashModalChrome({ isIncome, isBill: true });
 
     // Show linked ledger line info when the doc is linked to a txn
@@ -2214,6 +2438,13 @@ const setBillModalReadOnly = (readOnly) => {
     const modal = document.getElementById('cash-modal');
     if (!modal) return;
     modal.classList.toggle('cash-modal--readonly', !!readOnly);
+    const modeBadge = document.getElementById('cash-modal-mode-badge');
+    if (modeBadge) {
+        const editing = !!portalState.editingFinanceDocId;
+        modeBadge.hidden = !editing;
+        modeBadge.textContent = readOnly ? 'View mode' : 'Edit mode';
+        modeBadge.classList.toggle('cash-modal-mode-badge--view', !!readOnly);
+    }
     const fields = modal.querySelectorAll('input, textarea, select, button.expense-wallet-pill, button.expense-bank-pill');
     fields.forEach((el) => {
         if (el.id === 'save-cash-btn' || el.id === 'cash-modal-unlock-btn') return;
@@ -2238,6 +2469,8 @@ const setBillModalReadOnly = (readOnly) => {
         if (btn.id === 'cash-modal-unlock-btn') return;
         btn.disabled = false;
     });
+    const emptyNote = document.getElementById('bill-attach-empty-note');
+    if (emptyNote) emptyNote.hidden = !(readOnly && (lastBillAttachItems || []).length === 0);
     const saveBtn = document.getElementById('save-cash-btn');
     const unlockBtn = document.getElementById('cash-modal-unlock-btn');
     if (saveBtn) saveBtn.hidden = !!readOnly;

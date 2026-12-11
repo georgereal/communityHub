@@ -11,18 +11,21 @@ export async function bootFinanceApp(opts = {}) {
     document.documentElement.dataset.financePage = opts.page || '';
     restoreMpaNavPref();
 
-    try {
-        const res = await fetch('/api/auth-session', { credentials: 'include' });
-        if (!res.ok) throw new Error('auth');
-    } catch {
-        goToLogin('Sign in required.', {
-            next: `${window.location.pathname}${window.location.search || ''}`,
-        });
-        return null;
-    }
-
+    // No auth-session preflight: the JWT cookie rides on every /api call and
+    // workspace-boot validates it server-side — a 401 there is the auth failure.
     const hint = readFinanceCtx();
-    const { ctx } = await hydrateWorkspaceSession({ apartmentHint: hint?.apartmentId || null });
+    let ctx;
+    try {
+        ({ ctx } = await hydrateWorkspaceSession({ apartmentHint: hint?.apartmentId || null }));
+    } catch (err) {
+        if (err?.status === 401 || err?.status === 403) {
+            goToLogin('Sign in required.', {
+                next: `${window.location.pathname}${window.location.search || ''}`,
+            });
+            return null;
+        }
+        throw err;
+    }
     document.documentElement.dataset.financePage = opts.page || '';
 
     try {

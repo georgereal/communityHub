@@ -162,6 +162,19 @@ export async function r2PutObject({ key, body, contentType, cacheControl }) {
   }));
 }
 
+export async function r2GetObject(key) {
+  const out = await getClient().send(new GetObjectCommand({
+    Bucket: r2Bucket(),
+    Key: key,
+  }));
+  const chunks = [];
+  for await (const chunk of out.Body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return {
+    body: Buffer.concat(chunks),
+    contentType: typeof out.ContentType === 'string' ? out.ContentType : 'application/octet-stream',
+  };
+}
+
 export async function r2HeadObject(key) {
   try {
     const out = await getClient().send(new HeadObjectCommand({

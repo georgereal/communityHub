@@ -42,6 +42,12 @@ const PAGE_META = {
         subtitle: 'Match bank statement lines to the ledger.',
         actions: 'ledger',
     },
+    'bill-uploads': {
+        route: 'fn-docs',
+        title: 'AI bill uploads',
+        subtitle: 'Upload bill photos or PDFs — AI extracts the details, then file them as bills.',
+        actions: null,
+    },
 };
 
 function esc(s) {

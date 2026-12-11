@@ -100,9 +100,7 @@ export async function reloadFinancePacks(packs = [], { force = true } = {}) {
     if (force && [...set].some((p) => p !== 'billing')) {
         invalidateCachedReports();
     }
-    await ensureBootMapped({ force: set.has('boot') ? force : false });
-
-    const jobs = [];
+    const jobs = [ensureBootMapped({ force: set.has('boot') ? force : false })];
     if (set.has('ledger')) jobs.push(loadLedgerMapped({ force }));
     if (set.has('bank')) jobs.push(loadBankMapped({ force }));
     if (set.has('billing')) jobs.push(loadBillingMapped({ force }));
@@ -125,8 +123,10 @@ export async function loadAccountsReports({ force = false } = {}) {
 /** Cash ledger — first page + bank imports. More pages via infinite scroll. */
 export async function loadAccountsLedger({ force = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
+    // Boot config mapping and the data packs are independent server-side —
+    // fire them together; each pack loader also dedupes the boot fetch.
     await Promise.all([
+        ensureBootMapped({ force }),
         loadLedgerMapped({ force, offset: 0, limit: 50 }),
         loadBankMapped({ force }),
     ]);
@@ -158,37 +158,45 @@ export async function reloadLedgerFiltered({ force = true } = {}) {
 /** Bills & receipts — vouchers + ledger (Petty Cash buckets / link candidates). */
 export async function loadAccountsFinanceDocs({ force = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
-    await Promise.all([
+    const [, voucherPage] = await Promise.all([
+        ensureBootMapped({ force }),
         loadVouchersPageMapped({ limit: 50, offset: 0, force }),
         loadFinanceNewVoucherAggregates({ force }),
         loadLedgerMapped({ force }),
     ]);
+    if (!force && voucherPage) {
+        const { hydrateFinanceDocumentsFirstPage } = await import('./financeDocuments.js');
+        hydrateFinanceDocumentsFirstPage(voucherPage);
+    }
     return getFinanceNew();
 }
 
 /** Expense plan — boot (plan items) + slim book-balance KPIs only. */
 export async function loadAccountsExpensePlan({ force = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
-    await loadFinanceNewBookBalance({ force });
+    await Promise.all([
+        ensureBootMapped({ force }),
+        loadFinanceNewBookBalance({ force }),
+    ]);
     return getFinanceNew();
 }
 
 /** NoBroker raised invoices. */
 export async function loadAccountsInvoicesRaised({ force = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
-    await loadNobrokerMapped({ force });
+    await Promise.all([
+        ensureBootMapped({ force }),
+        loadNobrokerMapped({ force }),
+    ]);
     return getFinanceNew();
 }
 
 /** Bank reconciliation — imports + unmatched BANK pack + summary KPIs (no full ledger dump). */
 export async function loadAccountsBankRecon({ force = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
     const { loadFinanceNewUnmatchedBank, loadFinanceNewLedgerSummary } = await import('./api.js');
     await Promise.all([
+        ensureBootMapped({ force }),
         loadBankMapped({ force }),
         loadFinanceNewUnmatchedBank({ force }),
         loadFinanceNewLedgerSummary({ force }),
@@ -218,8 +226,7 @@ export async function ensureLedgerDayPeers(date) {
 /** Maintenance invoices shell — billing packs (+ ledger for collections). */
 export async function loadInvoicesShell({ force = false, withLedger = false } = {}) {
     ensureFnClassicShape();
-    await ensureBootMapped({ force });
-    const jobs = [loadBillingMapped({ force })];
+    const jobs = [ensureBootMapped({ force }), loadBillingMapped({ force })];
     if (withLedger) jobs.push(loadLedgerMapped({ force }));
     await Promise.all(jobs);
     return getFinanceNew();

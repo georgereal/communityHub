@@ -43,6 +43,10 @@ export async function ensureIntegrationsIndexes(db) {
             PASSBOOK_EXECUTION_INDEX,
             { key: { id: 1 }, unique: true, name: 'uq_passbook_jobs_id' },
         ]),
+        db.collection('bill_parse_jobs').createIndexes([
+            { key: { apartment_id: 1, created_at: -1 }, name: 'idx_bill_parse_jobs_apartment_created' },
+            { key: { id: 1 }, unique: true, name: 'uq_bill_parse_jobs_id' },
+        ]),
         db.collection('ledger_sync_settings').createIndexes([
             { key: { apartment_id: 1 }, unique: true, name: 'uq_ledger_sync_settings_apartment' },
         ]),

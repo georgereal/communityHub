@@ -455,6 +455,52 @@ const listState = {
   settled: false,
 };
 
+/** Adopt the first default vouchers page already fetched by the MPA loader. */
+export function hydrateFinanceDocumentsFirstPage(json = {}) {
+  const params = fdocServerListParams();
+  const defaultParams = params.sort === 'doc_date'
+    && params.sort_dir === 'desc'
+    && Object.keys(params).every((k) => k === 'sort' || k === 'sort_dir');
+  const defaultUiFilters = filterState.kind === 'all'
+    && filterState.status === 'all'
+    && filterState.pay === 'all'
+    && !filterState.q.trim()
+    && !docsReportFilter;
+  const offset = Number(json.offset) || 0;
+  if (!defaultParams || !defaultUiFilters || offset !== 0) return null;
+
+  const docs = (json.rows || json.documents || []).map((v) => {
+    const { ledgerEntryId, _schema, _remodeledAt, _id, ...rest } = v || {};
+    return {
+      ...rest,
+      id: rest.id || _id,
+      transaction_id: rest.transaction_id || ledgerEntryId || null,
+    };
+  }).filter((d) => d.id);
+  if (!docs.length && !(Number(json.total) === 0)) return null;
+
+  mergeDocsIntoStore(docs);
+  const key = fdocFilterKey();
+  const total = Number(json.total) || docs.length;
+  const page = {
+    documents: docs,
+    total,
+    offset: 0,
+    limit: Number(json.limit) || FDOC_PAGE_SIZE,
+    hasMore: json.hasMore ?? (docs.length < total),
+  };
+  listPageCache.set(`${key}@0`, page);
+  listState.filterKey = key;
+  listState.items = [...docs];
+  listState.nextOffset = docs.length;
+  listState.total = total;
+  listState.hasMore = page.hasMore;
+  listState.mode = 'forward';
+  listState.loading = false;
+  listState.settled = true;
+  return listState;
+}
+
 const fdocFilterKey = () => {
   const report = docsReportFilter
     ? JSON.stringify({
@@ -599,6 +645,14 @@ async function ensureCommitmentDocsForBalance() {
 export async function ensureFinanceDocumentsAggregates({ force = false } = {}) {
   const apartmentId = portalState.access?.activeApartmentId;
   if (!apartmentId) return null;
+  const preloadedAggregates = getFinanceNew()?.voucherAggregates;
+  if (
+    !force
+    && preloadedAggregates?.summary
+    && (!aggregatesCache || aggregatesCache.apartmentId !== apartmentId)
+  ) {
+    hydrateFinanceDocsAggregatesFromApi(preloadedAggregates, apartmentId);
+  }
   if (
     !force
     && aggregatesCache
@@ -2785,7 +2839,7 @@ const wireImportReviewModal = () => {
   });
 };
 
-const paymentInfo = (doc) => {
+export const paymentInfo = (doc) => {
   const notes = String(doc?.notes || '').trim();
   const paidOnMatch = notes.match(/Paid on:\s*(\d{4}-\d{2}-\d{2})/i);
   const paidOn = paidOnMatch ? paidOnMatch[1] : '';
@@ -3533,12 +3587,19 @@ const paintFinanceDocumentsTable = () => {
           : (pay.mode === 'unpaid' ? 'fdoc-pay fdoc-pay--unpaid' : 'fdoc-pay');
     const isIncome = d.kind === 'IN';
     const walletRaw = String(d.payment_mode || '').toUpperCase();
+    // Linked docs carry no payment note — the wallet evidence lives on the
+    // ledger entry, so resolve it from the loaded txns when possible.
+    const linkedWallet = d.transaction_id
+      ? String((fnFinances().txns || []).find((t) => String(t.id) === String(d.transaction_id))?.wallet || '').toUpperCase()
+      : '';
     // payment_mode is only stamped on Excel imports — fall back to the notes-derived mode.
     const walletLabel = walletRaw === 'BANK' ? 'Bank'
       : walletRaw === 'CASH' ? 'Cash'
         : pay.mode === 'cash' ? 'Cash'
           : (pay.mode === 'cheque' || pay.mode === 'online') ? 'Bank'
-            : '—';
+            : linkedWallet === 'BANK' ? 'Bank'
+              : linkedWallet === 'CASH' ? 'Cash'
+                : '—';
     return `<tr class="fdoc-row fdoc-row--clickable" data-doc-id="${esc(d.id)}" data-doc-kind="${isIncome ? 'IN' : 'OUT'}" title="Click row to view details">
       <td class="fdoc-check-col"${staffOnly ? ' hidden' : ''} data-cap="accounts.docs_manage">
         <input type="checkbox" class="fdoc-row-check" value="${esc(d.id)}" aria-label="Select bill" ${staffOnly ? 'disabled' : ''} />

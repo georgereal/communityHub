@@ -1,10 +1,17 @@
 /**
  * Map ledger UI / pivot filter state → GET /api/finance/ledger query params.
  */
-import { getLedgerCategoryFilter, getLedgerColumnFilters, getLedgerPivotFilter } from './ledgerFilter.js';
+import { getLedgerCategoryFilter, getLedgerColumnFilters, getLedgerPivotFilter, getLedgerSort } from './ledgerFilter.js';
 
 export function buildLedgerServerQuery(extra = {}) {
     const q = { ...extra };
+    // Column sort is applied server-side so it composes with filters across
+    // the full dataset (not just the loaded page window).
+    const sort = getLedgerSort();
+    if (sort?.field) {
+        q.sort = sort.field;
+        q.sort_dir = sort.dir;
+    }
     const cat = getLedgerCategoryFilter();
     if (cat) q.cat = cat;
 

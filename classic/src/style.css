@@ -6162,7 +6162,10 @@ header {
 .bill-docs[hidden],
 .bill-payment[hidden],
 .expense-form__exclude-reports[hidden],
-#cash-modal-unlock-btn[hidden] {
+#cash-modal-unlock-btn[hidden],
+#save-cash-btn[hidden],
+#bill-attach-expand[hidden],
+.cash-modal-mode-badge[hidden] {
   display: none !important;
 }
 

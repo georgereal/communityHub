@@ -6,6 +6,7 @@ import { readApiJson } from './apiJson.js';
 
 export const EVOLYX_PROVIDER = 'EVOLYX';
 export const EVOLYX_PASSBOOK_KEY = 'passbook_reader';
+export const EVOLYX_BILLPARSE_KEY = 'bill_reader';
 
 export const CONNECTION_CATALOG = [
     {
@@ -17,6 +18,18 @@ export const CONNECTION_CATALOG = [
             base_url: 'https://ai.evolyx.in',
             client_id: 'communityhub',
             workflow_id: '6a44f36f5ddde12aabd18023',
+            webhook_base_url: '',
+        },
+    },
+    {
+        provider: EVOLYX_PROVIDER,
+        connectionKey: EVOLYX_BILLPARSE_KEY,
+        label: 'Evolyx — Bill Extraction',
+        description: 'Read vendor, amount, tax, date and invoice number from bill/receipt uploads (AI uploads inbox).',
+        defaults: {
+            base_url: 'https://ai.evolyx.in',
+            client_id: 'communityhub',
+            workflow_id: '6b1975ada212a56c840ce215',
             webhook_base_url: '',
         },
     },

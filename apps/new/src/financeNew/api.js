@@ -49,6 +49,12 @@ export async function financeNewFetch(path, {
     if (timeout > 0) init.signal = AbortSignal.timeout(timeout);
 
     const res = await fetch(`${u.pathname}${u.search}`, init);
+    if (res.status === 401) {
+        // Session expired mid-app — the JWT cookie is the only auth, send the user back to login.
+        const { goToLogin } = await import('../authRedirect.js');
+        goToLogin('Session expired — sign in again.');
+        throw new Error('Sign in required.');
+    }
     const { ok, json, error } = await readApiJson(res);
     if (!ok) throw new Error(json.error || error || 'Finance-New request failed.');
     return json;
@@ -76,15 +82,35 @@ export async function postFinanceMongo(action, payload = {}) {
     return fn();
 }
 
+let financeBootInflight = null;
+
 export async function ensureFinanceNewBoot({ force = false } = {}) {
     const s = getFinanceNew();
     const apt = portalState.access?.activeApartmentId;
     if (!force && s.booted && s.bootApartmentId === apt) return s;
+    if (!force && financeBootInflight) return financeBootInflight;
     if (s.bootApartmentId && s.bootApartmentId !== apt) dropFinancePackCacheAndMemory(s.bootApartmentId);
-    const json = await financeNewFetch('/api/finance/boot');
-    applyFinanceNewBoot(json);
-    persistFinancePackCache();
-    return getFinanceNew();
+    financeBootInflight = (async () => {
+        const json = await financeNewFetch('/api/finance/boot');
+        applyFinanceNewBoot(json);
+        persistFinancePackCache();
+        return getFinanceNew();
+    })();
+    try {
+        return await financeBootInflight;
+    } finally {
+        financeBootInflight = null;
+    }
+}
+
+/**
+ * Fire a pack fetch alongside the boot fetch. Boot config and the data packs
+ * are independent server-side — awaiting boot first would serialize two round
+ * trips on every cold page load.
+ */
+async function fetchAlongsideBoot(fetchPromise) {
+    const [json] = await Promise.all([fetchPromise, ensureFinanceNewBoot()]);
+    return json;
 }
 
 export async function loadFinanceNewLedger({
@@ -94,7 +120,6 @@ export async function loadFinanceNewLedger({
     offset = 0,
     query: filterQuery = {},
 } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     const q = { limit, offset, ...filterQuery };
     // Drop empty filter keys
@@ -108,7 +133,7 @@ export async function loadFinanceNewLedger({
 
     if (append) s.ledgerLoadingMore = true;
     try {
-        const json = await financeNewFetch('/api/finance/ledger', { query: q });
+        const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/ledger', { query: q }));
         applyFinanceNewLedger(json, { append });
         s.ledgerQuery = Object.fromEntries(
             Object.entries(filterQuery).filter(([, v]) => v != null && v !== ''),
@@ -125,27 +150,24 @@ export async function loadFinanceNewLedger({
 
 /** Fetch one calendar day of peers (same-day reorder). */
 export async function loadFinanceNewLedgerDay(date) {
-    await ensureFinanceNewBoot();
-    const json = await financeNewFetch('/api/finance/ledger', {
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/ledger', {
         query: { date, limit: 200, offset: 0, include_excluded: '1' },
-    });
+    }));
     return Array.isArray(json.entries) ? json.entries : [];
 }
 
 export async function loadFinanceNewUnmatchedBank({ force = false, type } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.unmatchedBankLoaded) return s.unmatchedBankEntries || [];
-    const json = await financeNewFetch('/api/finance/ledger/unmatched-bank', {
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/ledger/unmatched-bank', {
         query: { type, limit: 500 },
-    });
+    }));
     s.unmatchedBankEntries = Array.isArray(json.entries) ? json.entries : [];
     s.unmatchedBankLoaded = true;
     return s.unmatchedBankEntries;
 }
 
 export async function exportFinanceNewLedger(filterQuery = {}) {
-    await ensureFinanceNewBoot();
     const q = { limit: 5000, offset: 0, ...filterQuery };
     for (const [k, v] of Object.entries(q)) {
         if (v == null || v === '') delete q[k];
@@ -154,10 +176,9 @@ export async function exportFinanceNewLedger(filterQuery = {}) {
 }
 
 export async function loadFinanceNewLedgerSummary({ force = false } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.ledgerSummary) return s.ledgerSummary;
-    const json = await financeNewFetch('/api/finance/ledger/summary');
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/ledger/summary'));
     applyFinanceNewLedgerSummary(json);
     persistFinancePackCache();
     return s.ledgerSummary;
@@ -168,14 +189,13 @@ export async function loadFinanceNewLedgerSummary({ force = false } = {}) {
  * GET /api/finance/reports/bookBalance
  */
 export async function loadFinanceNewBookBalance({ force = false } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.bookBalancePack?.bookBalance) {
         const { applyBookBalancePack } = await import('./bookBalanceSummary.js');
         applyBookBalancePack(s.bookBalancePack);
         return s.bookBalancePack;
     }
-    const json = await financeNewFetch('/api/finance/reports/bookBalance');
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/reports/bookBalance'));
     s.bookBalancePack = {
         bookBalance: json.bookBalance || null,
         recon: json.recon || null,
@@ -187,7 +207,6 @@ export async function loadFinanceNewBookBalance({ force = false } = {}) {
 }
 
 export async function loadFinanceNewVouchers(opts = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     const limit = opts.limit ?? 50;
     const offset = opts.offset ?? 0;
@@ -204,7 +223,7 @@ export async function loadFinanceNewVouchers(opts = {}) {
             limit: s.vouchersLimit,
         };
     }
-    const json = await financeNewFetch('/api/finance/vouchers', {
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/vouchers', {
         query: {
             limit,
             offset,
@@ -213,17 +232,16 @@ export async function loadFinanceNewVouchers(opts = {}) {
             q,
             pay,
         },
-    });
+    }));
     applyFinanceNewVouchers(json);
     persistFinancePackCache();
     return json;
 }
 
 export async function loadFinanceNewVoucherAggregates({ force = false } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.voucherAggregates?.summary) return s.voucherAggregates;
-    const json = await financeNewFetch('/api/finance/vouchers/aggregates');
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/vouchers/aggregates'));
     const { mergeVoucherAggregatesIntoStore } = await import('./voucherStore.js');
     mergeVoucherAggregatesIntoStore(json);
     persistFinancePackCache();
@@ -231,10 +249,9 @@ export async function loadFinanceNewVoucherAggregates({ force = false } = {}) {
 }
 
 export async function loadFinanceNewBankImports({ force = false } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.bankLoaded) return s;
-    const json = await financeNewFetch('/api/finance/bank/imports');
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/bank/imports'));
     s.bankImports = Array.isArray(json.imports) ? json.imports : [];
     s.bankLoaded = true;
     persistFinancePackCache();
@@ -242,10 +259,9 @@ export async function loadFinanceNewBankImports({ force = false } = {}) {
 }
 
 export async function loadFinanceNewBilling({ force = false } = {}) {
-    await ensureFinanceNewBoot();
     const s = getFinanceNew();
     if (!force && s.billingLoaded) return s;
-    const json = await financeNewFetch('/api/finance/billing');
+    const json = await fetchAlongsideBoot(financeNewFetch('/api/finance/billing'));
     s.duesInvoices = Array.isArray(json.duesInvoices) ? json.duesInvoices : [];
     s.billingGroups = Array.isArray(json.billingGroups) ? json.billingGroups : [];
     s.billingBatches = Array.isArray(json.billingBatches) ? json.billingBatches : [];
@@ -356,7 +372,7 @@ export async function fetchFinanceNewReport(report, payload = {}) {
     if (!payload.force && s.reportAnalytics && s.reportAnalyticsKey === key) {
         return s.reportAnalytics;
     }
-    const json = await financeNewFetch(`/api/finance/reports/${encodeURIComponent(report)}`, {
+    const json = await fetchAlongsideBoot(financeNewFetch(`/api/finance/reports/${encodeURIComponent(report)}`, {
         query: {
             type: payload.type,
             months: payload.months ?? payload.monthCount,
@@ -365,7 +381,7 @@ export async function fetchFinanceNewReport(report, payload = {}) {
             cashExpenseReporting: payload.cashExpenseReporting,
             pivotDimension: payload.pivotDimension,
         },
-    });
+    }));
     s.reportAnalytics = json;
     s.reportAnalyticsKey = key;
     persistFinancePackCache();

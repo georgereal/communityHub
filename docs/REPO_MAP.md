@@ -20,6 +20,7 @@
 ├── api
 │   ├── activity-rest.js
 │   ├── auth-rest.js
+│   ├── bill-parse-webhook.js
 │   ├── finance-rest.js
 │   ├── identity-rest.js
 │   ├── integrations-rest.js
@@ -54,6 +55,8 @@
 │       │   │   └── permissions.js
 │       │   ├── integrationsMongo
 │       │   │   ├── routes
+│       │   │   │   ├── billparse
+│       │   │   │   │   └── jobs.js
 │       │   │   │   ├── passbook
 │       │   │   │   │   ├── jobs
 │       │   │   │   │   │   └── [id]
@@ -66,6 +69,8 @@
 │       │   │   │   │   ├── runs.js
 │       │   │   │   │   └── settings.js
 │       │   │   │   └── connections.js
+│       │   │   ├── billParseJobsStore.js
+│       │   │   ├── billParseService.js
 │       │   │   ├── connectionsStore.js
 │       │   │   ├── errors.js
 │       │   │   ├── evolyxWorkflow.js
@@ -110,6 +115,7 @@
 │       │   │   └── service.js
 │       │   ├── activity-rest.js
 │       │   ├── auth-rest.js
+│       │   ├── bill-parse-webhook.js
 │       │   ├── dashboard-summary.js
 │       │   ├── evolyxConnection.js
 │       │   ├── external-connections.js
@@ -132,6 +138,7 @@
 │       │   │   └── index.html
 │       │   ├── finance
 │       │   │   ├── bank-recon.html
+│       │   │   ├── bill-uploads.html
 │       │   │   ├── docs.html
 │       │   │   ├── expense-plan.html
 │       │   │   ├── invoices-raised.html
@@ -196,6 +203,7 @@
 │           │   │   ├── _quick-capture.html
 │           │   │   ├── _receipt-viewer-modal.html
 │           │   │   ├── bank-recon.html
+│           │   │   ├── bill-uploads.html
 │           │   │   ├── docs.html
 │           │   │   ├── expense-plan.html
 │           │   │   ├── invoices-raised.html
@@ -208,6 +216,7 @@
 │           │   │   └── view.js
 │           │   ├── pages
 │           │   │   ├── bank-recon.js
+│           │   │   ├── billUploads.js
 │           │   │   ├── docs.js
 │           │   │   ├── expense-plan.js
 │           │   │   ├── invoices-raised.js
@@ -722,7 +731,7 @@
 
 ```
 
-**Scale:** ~360 JavaScript modules, ~17 CSS files, ~44 HTML entry pages.
+**Scale:** ~366 JavaScript modules, ~17 CSS files, ~46 HTML entry pages.
 
 ---
 
@@ -947,6 +956,8 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   └── permissions.js
     │   ├── integrationsMongo
     │   │   ├── routes
+    │   │   │   ├── billparse
+    │   │   │   │   └── jobs.js
     │   │   │   ├── passbook
     │   │   │   │   ├── jobs
     │   │   │   │   │   └── [id]
@@ -959,6 +970,8 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   │   │   ├── runs.js
     │   │   │   │   └── settings.js
     │   │   │   └── connections.js
+    │   │   ├── billParseJobsStore.js
+    │   │   ├── billParseService.js
     │   │   ├── connectionsStore.js
     │   │   ├── errors.js
     │   │   ├── evolyxWorkflow.js
@@ -1003,6 +1016,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   └── service.js
     │   ├── activity-rest.js
     │   ├── auth-rest.js
+    │   ├── bill-parse-webhook.js
     │   ├── dashboard-summary.js
     │   ├── evolyxConnection.js
     │   ├── external-connections.js
@@ -1025,6 +1039,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   └── index.html
     │   ├── finance
     │   │   ├── bank-recon.html
+    │   │   ├── bill-uploads.html
     │   │   ├── docs.html
     │   │   ├── expense-plan.html
     │   │   ├── invoices-raised.html
@@ -1089,6 +1104,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   │   ├── _quick-capture.html
         │   │   ├── _receipt-viewer-modal.html
         │   │   ├── bank-recon.html
+        │   │   ├── bill-uploads.html
         │   │   ├── docs.html
         │   │   ├── expense-plan.html
         │   │   ├── invoices-raised.html
@@ -1101,6 +1117,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   │   └── view.js
         │   ├── pages
         │   │   ├── bank-recon.js
+        │   │   ├── billUploads.js
         │   │   ├── docs.js
         │   │   ├── expense-plan.js
         │   │   ├── invoices-raised.js
@@ -1548,6 +1565,7 @@ proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
 ```
 ├── activity-rest.js
 ├── auth-rest.js
+├── bill-parse-webhook.js
 ├── finance-rest.js
 ├── identity-rest.js
 ├── integrations-rest.js
@@ -1563,6 +1581,7 @@ proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
 | --- | --- |
 | activity-rest.js | Activity audit REST entry |
 | auth-rest.js | Auth domain (session cookie + Mongo password) |
+| bill-parse-webhook.js | Serverless endpoint |
 | finance-rest.js | Finance-New REST entry |
 | identity-rest.js | Identity/admin (RBAC, workspace boot, dashboard) |
 | integrations-rest.js | Integrations REST entry (connections + passbook + legacy OAuth) |
@@ -1789,4 +1808,4 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 
 ---
 
-*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-11-21.*
+*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-12-10.*
