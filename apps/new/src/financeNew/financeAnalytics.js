@@ -17,8 +17,8 @@ import {
 } from './cashFloat.js';
 import { fetchFinanceNewReport } from './api.js';
 import { getFinanceNew } from './state.js';
-import { analyticsQueryKey } from './packCache.js';
-import { navigateFinance } from '../financeApp/session.js';
+import { analyticsQueryKey, invalidateCachedReports } from './packCache.js';
+import { FINANCE_PAGES, navigateFinance } from '../financeApp/session.js';
 import { getLedgerBankBalance } from './ledgerBalance.js';
 import { getBankOpeningConfig } from './bankStatementQueries.js';
 import { postFnMutation } from './mongoMutations.js';
@@ -662,6 +662,8 @@ const RAISED_CHART_PREFERRED = [
     'Car Parking',
     'Home water consumption charges',
     'Non Occupancy Charges',
+    'Late payment charges',
+    'Cheque Dishonour Charges',
 ];
 
 const orderRaisedRowsForChart = (rows) => {
@@ -770,6 +772,8 @@ const RAISED_HEAD_COLORS = {
   'Car Parking': '#8b5cf6',
   'Home water consumption charges': '#14b8a6',
   'Non Occupancy Charges': '#f59e0b',
+  'Late payment charges': '#ef4444',
+  'Cheque Dishonour Charges': '#f97316',
 };
 
 const colorForRaisedHead = (head) => {
@@ -795,7 +799,9 @@ const renderRaisedInvoicesPivot = (months, pack = analyticsPack) => {
       months: pack.months || months,
       dimension: 'charge',
       type: 'IN',
-      clickable: false,
+      clickable: true,
+      clickTarget: 'invoices',
+      clickTitle: 'View matching invoice rows',
       emptyMessage: pack.raised.invoiceCount
         ? 'No raised amounts in this month range.'
         : 'No raised-invoice data yet. Open the Invoices Raised tab to upload the monthly Excel export.',
@@ -831,7 +837,9 @@ const renderRaisedInvoicesPivot = (months, pack = analyticsPack) => {
     months,
     dimension: 'charge',
     type: 'IN',
-    clickable: false,
+    clickable: true,
+    clickTarget: 'invoices',
+    clickTitle: 'View matching invoice rows',
     emptyMessage: invoices.length
       ? 'No raised amounts in this month range.'
       : 'No raised-invoice data yet. Open the Invoices Raised tab to upload the monthly Excel export.',
@@ -1847,6 +1855,8 @@ const renderPivotTable = ({
     type,
     emptyMessage,
     clickable = false,
+    clickTarget = 'ledger',
+    clickTitle = 'View matching ledger entries',
 }) => {
     if (!el) return;
 
@@ -1898,12 +1908,13 @@ const renderPivotTable = ({
             `data-pivot-type="${type}"`,
             `data-pivot-dimension="${dimension}"`,
             `data-pivot-scope="${scope}"`,
+            `data-pivot-target="${clickTarget}"`,
             row?.key != null ? `data-pivot-key="${escAttr(row.key)}"` : '',
             drillLabel != null ? `data-pivot-label="${escAttr(drillLabel)}"` : '',
             row?.wallet ? `data-pivot-wallet="${escAttr(row.wallet)}"` : '',
             month ? `data-pivot-year="${month.y}" data-pivot-month="${month.m}"` : '',
             (scope === 'row-total' || scope === 'grand-total') ? monthRangeAttrs : '',
-            `title="View matching ledger entries"`,
+            `title="${escAttr(clickTitle)}"`,
         ].filter(Boolean).join(' ');
         return `<td ${attrs}>${content}</td>`;
     };
@@ -2097,6 +2108,28 @@ const renderExpensePivot = (months, dimension, sheetOnly, cashExpenseReporting =
     });
 };
 
+const invoiceMonthKey = (year, zeroBasedMonth) =>
+    `${year}-${String(zeroBasedMonth + 1).padStart(2, '0')}`;
+
+const openInvoiceRowsFromPivot = (filter) => {
+    const params = new URLSearchParams();
+    if (filter.key) params.set('charge', filter.key);
+    if (filter.scope) params.set('scope', filter.scope);
+
+    if (Number.isInteger(filter.year) && Number.isInteger(filter.month)) {
+        params.set('month', invoiceMonthKey(filter.year, filter.month));
+    } else if (filter.rangeStart instanceof Date && filter.rangeEnd instanceof Date) {
+        params.set('from', invoiceMonthKey(filter.rangeStart.getFullYear(), filter.rangeStart.getMonth()));
+        params.set('to', invoiceMonthKey(filter.rangeEnd.getFullYear(), filter.rangeEnd.getMonth()));
+    }
+
+    const path = FINANCE_PAGES['invoices-raised']?.path || '/finance/invoices-raised.html';
+    const url = `${path}?${params.toString()}`;
+    void import('../appShell/forceDocumentNav.js').then((m) => {
+        m.forceDocumentNavigation(url);
+    });
+};
+
 const wirePivotContainer = (containerId) => {
     const el = document.getElementById(containerId);
     if (!el || el.dataset.pivotWired) return;
@@ -2132,6 +2165,10 @@ const wirePivotContainer = (containerId) => {
             filter.rangeEnd = new Date(ey, em + 1, 0, 23, 59, 59, 999);
         }
 
+        if (cell.dataset.pivotTarget === 'invoices') {
+            openInvoiceRowsFromPivot(filter);
+            return;
+        }
         void import('./ledgerFilter.js').then((m) => m.navigateToLedgerFromPivot(filter));
     };
 
@@ -2167,6 +2204,7 @@ const wireExpensePivotMeta = () => {
 };
 
 const wirePivotDrilldown = () => {
+    wirePivotContainer('fn-fa-raised-pivot');
     wirePivotContainer('fn-fa-income-pivot');
     wirePivotContainer('fn-fa-expense-pivot');
     wirePivotContainer('fa-income-pivot');
@@ -2174,11 +2212,15 @@ const wirePivotDrilldown = () => {
     wireExpensePivotMeta();
 };
 
-export const renderFinanceAnalytics = () => {
+export const renderFinanceAnalytics = ({ force = false } = {}) => {
     const run = async () => {
         const settings = getSettings();
         const metricsEl = document.getElementById('fn-fa-balance-metrics');
         const s = getFinanceNew();
+        if (force) {
+            analyticsPack = null;
+            invalidateCachedReports();
+        }
         const reportKey = `analytics:${analyticsQueryKey({
             months: settings.monthCount,
             monthCount: settings.monthCount,
@@ -2208,6 +2250,7 @@ export const renderFinanceAnalytics = () => {
                 sheetOnly: settings.sheetOnly,
                 cashExpenseReporting: settings.cashExpenseReporting,
                 pivotDimension: settings.pivotDimension,
+                force,
             });
             s.reportAnalytics = analyticsPack;
             if (analyticsPack?.bookBalance) {
@@ -2281,7 +2324,7 @@ export const renderFinanceAnalytics = () => {
             console.warn('[financeAnalytics] chart/projection:', err?.message || err);
         }
     };
-    void run();
+    return run();
 };
 
 const wireBalanceMetricClicks = () => {
@@ -2389,6 +2432,17 @@ export const initFinanceAnalyticsUi = () => {
 
     initFilterChips();
     initReportsSettings();
+
+    const refreshBtn = document.getElementById('fn-fa-refresh-btn');
+    if (refreshBtn && !refreshBtn.dataset.wired) {
+        refreshBtn.dataset.wired = '1';
+        refreshBtn.addEventListener('click', () => {
+            refreshBtn.disabled = true;
+            void Promise.resolve(renderFinanceAnalytics({ force: true })).finally(() => {
+                refreshBtn.disabled = false;
+            });
+        });
+    }
 
     // Support both prefixed (fn-fa-*) and unprefixed (fa-*) IDs for legacy compat.
     ['fa-month-range', 'fa-sheet-only', 'fa-project-months', 'fa-date-tolerance'].forEach((id) => {

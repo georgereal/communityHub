@@ -33,7 +33,7 @@ import {
     buildSameDayLedgerOrderMeta,
     moveLedgerTxnInDay,
 } from './ledgerStatementContext.js';
-import { formatOcrRowDisplay } from './bankStatementLineUtils.js';
+import { formatOcrRowDisplay } from '../../packages/shared/bankStatementLineUtils.js';
 import { isBankPettyFunding } from './cashFloat.js';
 import { canCrud } from './rbacMatrix.js';
 

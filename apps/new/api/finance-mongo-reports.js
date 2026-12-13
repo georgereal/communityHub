@@ -2,7 +2,7 @@
  * Finance-New reports — Mongo aggregations only (no full client pivots / Postgres).
  */
 import { requireAnyApartmentPermission } from '../../../packages/server/serverAuth.js';
-import { readJsonBody } from '../../../packages/server/vercelRequest.js';
+import { readJsonBody } from '../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../packages/server/mongoClient.js';
 import { logMongoApi } from '../../../packages/server/mongoLog.js';
 

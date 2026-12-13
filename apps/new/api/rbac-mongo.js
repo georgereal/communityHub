@@ -1,5 +1,5 @@
 import { requireApartmentPermission, requireAnyApartmentPermission } from '../../../packages/server/serverAuth.js';
-import { getQueryParam, readJsonBody } from '../../../packages/server/vercelRequest.js';
+import { getQueryParam, readJsonBody } from '../../../packages/server/httpRequest.js';
 import { logMongoApi } from '../../../packages/server/mongoLog.js';
 import {
     ensureRbacIndexes,

@@ -1,19 +1,18 @@
 /**
- * Auth domain router — Mongo password + Firebase/app session cookie.
- * vercel.json rewrites keep /api/auth-session and /api/auth-password URLs.
- * Handlers are loaded lazily so password login does not pull firebase-admin.
+ * Auth domain router — Mongo password login plus Firebase/app session cookie.
  */
+import authSession from '../../../packages/server/auth-session.js';
+import authPassword from '../../../packages/server/auth-password.js';
+
 function authPathFromReq(req) {
-    const rewritten = req.query?.__authPath;
-    if (typeof rewritten === 'string' && rewritten) return rewritten.replace(/^\/+|\/+$/g, '');
     try {
         const raw = req.url || '';
         const u = new URL(raw.startsWith('http') ? raw : `http://local${raw}`);
         const path = u.pathname.replace(/\/+$/, '');
         if (path.endsWith('/auth-session') || path.endsWith('/auth/session')) return 'session';
         if (path.endsWith('/auth-password') || path.endsWith('/auth/password')) return 'password';
-        const idx = path.indexOf('/api/auth/');
-        if (idx >= 0) return path.slice(idx + '/api/auth/'.length).split('/').filter(Boolean)[0] || '';
+        const prefix = '/api/auth/';
+        if (path.startsWith(prefix)) return path.slice(prefix.length).split('/').filter(Boolean)[0] || '';
     } catch { /* ignore */ }
     return '';
 }
@@ -21,11 +20,9 @@ function authPathFromReq(req) {
 export default async function handler(req, res) {
     const path = authPathFromReq(req);
     if (path === 'session' || path === 'auth-session') {
-        const { default: authSession } = await import('../../../packages/server/auth-session.js');
         return authSession(req, res);
     }
     if (path === 'password' || path === 'auth-password') {
-        const { default: authPassword } = await import('../../../packages/server/auth-password.js');
         return authPassword(req, res);
     }
     return res.status(404).json({

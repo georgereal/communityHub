@@ -4,7 +4,7 @@
  */
 import { fnFinances } from './classicState.js';
 import { getFinanceNew } from './state.js';
-import { compareLineOrder } from '../bankStatementOrdering.js';
+import { compareLineOrder } from '../../../../packages/shared/bankStatementOrdering.js';
 
 const BALANCE_TOLERANCE = 0.01;
 

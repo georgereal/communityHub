@@ -17,7 +17,7 @@ export const MPA_ROUTE_PATHS = {
     'pn-residents': '/residents',
     'pn-vehicles': '/parking',
     'pn-units': '/units',
-    // No trailing slash — Vercel 404s /admin/foo/ while /admin/foo rewrites to the SPA shell.
+    // No trailing slash — canonical MPA URLs use /admin/foo.
     'an-society': '/admin/society',
     'an-people': '/admin/people',
     'an-vendors': '/admin/vendors',
@@ -51,7 +51,7 @@ export function mpaShellKey(pathname) {
 function normalizeMpaHref(href) {
     const url = new URL(href, 'http://local');
     const shell = mpaShellKey(url.pathname);
-    // SPA shells: drop trailing slash so Vercel rewrite hits /admin/foo not /admin/foo/
+    // SPA shells: drop trailing slash so navigation uses canonical MPA paths.
     if (shell && url.pathname.length > 1 && url.pathname.endsWith('/')) {
         url.pathname = url.pathname.replace(/\/+$/, '') || '/';
     }

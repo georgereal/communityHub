@@ -72,6 +72,40 @@ const saveOptionalKeys = (set) => {
 };
 
 let optionalKeys = loadOptionalKeys();
+
+const validMonthKey = (value) => {
+    const match = String(value || '').match(/^(\d{4})-(\d{2})$/);
+    if (!match) return null;
+    const month = Number(match[2]);
+    if (month < 1 || month > 12) return null;
+    return `${match[1]}-${match[2]}`;
+};
+
+/** Pivot drilldown handoff from /finance/reports.html. */
+const readPivotDrilldown = () => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const charge = String(params.get('charge') || '').trim();
+    const exact = validMonthKey(params.get('month'));
+    let from = validMonthKey(params.get('from'));
+    let to = validMonthKey(params.get('to'));
+    if (exact) {
+        from = exact;
+        to = exact;
+    }
+    if (from && to && from > to) [from, to] = [to, from];
+    if (!charge && !from && !to) return null;
+    return {
+        charge: charge || null,
+        from: from || null,
+        to: to || null,
+        scope: String(params.get('scope') || '').trim() || null,
+    };
+};
+
+let pivotDrilldown = readPivotDrilldown();
+if (pivotDrilldown?.charge) optionalKeys.add(`charge:${pivotDrilldown.charge}`);
+
 /** @type {Record<string, string>} per-column filter expressions */
 let columnFilters = {};
 let wired = false;
@@ -185,10 +219,17 @@ const matchesColumnFilter = (expr, value, { numeric } = {}) => {
     return text.includes(q);
 };
 
-const filtersActive = () => Object.values(columnFilters).some((v) => String(v || '').trim());
+const filtersActive = () => Boolean(pivotDrilldown)
+    || Object.values(columnFilters).some((v) => String(v || '').trim());
 
 const clearFilters = () => {
     columnFilters = {};
+    pivotDrilldown = null;
+    if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        ['charge', 'month', 'from', 'to', 'scope'].forEach((key) => url.searchParams.delete(key));
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    }
     renderInvoicesRaisedPage();
 };
 
@@ -199,6 +240,8 @@ const PREFERRED_HEADS = [
     'Car Parking',
     'Home water consumption charges',
     'Non Occupancy Charges',
+    'Late payment charges',
+    'Cheque Dishonour Charges',
 ];
 
 /** Excel headers stored in raw that aren't already shown as mapped/charge cols. */
@@ -286,6 +329,15 @@ const visibleColumns = (chargeHeads, rawKeys) => {
 
 const filteredRows = (rows, cols) => {
     let list = [...rows];
+    if (pivotDrilldown) {
+        list = list.filter((row) => {
+            const month = String(row.billing_month || '').slice(0, 7);
+            if (pivotDrilldown.from && month < pivotDrilldown.from) return false;
+            if (pivotDrilldown.to && month > pivotDrilldown.to) return false;
+            if (pivotDrilldown.charge && chargeAmount(row, pivotDrilldown.charge) === 0) return false;
+            return true;
+        });
+    }
     const active = cols.filter((c) => String(columnFilters[c.key] || '').trim());
     if (active.length) {
         list = list.filter((row) =>
@@ -377,10 +429,21 @@ export function renderInvoicesRaisedPage() {
     const meta = document.getElementById('fn-raised-page-meta');
     if (meta) {
         const total = list.reduce((s, r) => s + (parseFloat(r.total_raised) || 0), 0);
+        let pivotLabel = '';
+        if (pivotDrilldown) {
+            const parts = [];
+            if (pivotDrilldown.charge) parts.push(pivotDrilldown.charge);
+            if (pivotDrilldown.from && pivotDrilldown.to) {
+                const fromLabel = monthLabel(`${pivotDrilldown.from}-01`);
+                const toLabel = monthLabel(`${pivotDrilldown.to}-01`);
+                parts.push(fromLabel === toLabel ? fromLabel : `${fromLabel}–${toLabel}`);
+            }
+            pivotLabel = parts.length ? `Pivot filter: ${parts.join(' · ')} · ` : 'Pivot filter · ';
+        }
         if (!rows.length) {
             meta.textContent = 'No data yet — upload a NoBroker invoice export.';
         } else if (filtersActive()) {
-            meta.textContent = `Showing ${list.length} of ${rows.length} row(s) · ${formatMoney(total)}`;
+            meta.textContent = `${pivotLabel}Showing ${list.length} of ${rows.length} row(s) · ${formatMoney(total)}`;
         } else {
             meta.textContent = `${list.length} row(s) · ${formatMoney(total)}`;
         }

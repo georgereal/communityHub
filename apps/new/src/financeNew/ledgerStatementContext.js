@@ -6,7 +6,7 @@ import {
     annotateStatementLineBalances,
     getBankOpeningConfig,
 } from './bankStatementQueries.js';
-import { compareLineOrder, linePassbookBalance, ORDER_SOURCE } from '../bankStatementOrdering.js';
+import { compareLineOrder, linePassbookBalance, ORDER_SOURCE } from '../../../../packages/shared/bankStatementOrdering.js';
 
 async function reorderBankStatementLines(updates, opts) {
     const { reorderBankStatementLines: reorder } = await import('./bankReconciliation.js');

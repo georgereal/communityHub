@@ -1,5 +1,6 @@
 /**
- * Vercel project — New MPAs at /home, /admin, /finance/… (classic archived under /classic).
+ * CommunityHub MPA layout — New pages at /home, /admin, /finance/…
+ * (classic remains archived under /classic).
  */
 import { resolve, dirname, join } from 'node:path';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';

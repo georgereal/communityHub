@@ -15,8 +15,8 @@ const SHIM_ALLOW = new Set([
     'residents.js', 'unitDirectory.js',
     'ledgerSpreadsheetSync.js', 'financeApi.js', 'classifyCombobox.js',
     'bulkInvoiceImport.js', 'penaltyRules.js', 'invoicePdf.js', 'blockFilter.js',
-    'bulkCollectionImport.js', 'passbookEvolyx.js', 'bankStatementOrdering.js',
-    'bankStatementLineUtils.js', 'passbookJobImportAnalysis.js',
+    'bulkCollectionImport.js', 'passbookEvolyx.js',
+    'passbookJobImportAnalysis.js',
     'bankClassificationRules.js', 'ledgerTransform.js', 'ledgerColumnMapping.js',
     'residentImport.js', 'residentLinks.js', 'externalConnections.js', 'finances.js',
     'authClient.js',
@@ -54,9 +54,23 @@ for (const file of files) {
     }
 }
 
+const runtimeFiles = [
+    ...walk(join(NEW, 'api')),
+    ...walk(join(ROOT, 'server')),
+    ...walk(join(ROOT, 'packages/server')),
+];
+
+for (const file of runtimeFiles) {
+    const rel = file.slice(ROOT.length + 1);
+    const text = readFileSync(file, 'utf8');
+    if (text.includes('classic/src') || text.includes('classic/api') || text.includes('@classic/')) {
+        leaks.push(`${rel}: runtime code references archived classic implementation`);
+    }
+}
+
 if (leaks.length) {
     console.error('Import boundary failed:\n' + leaks.map((l) => `  - ${l}`).join('\n'));
     process.exit(1);
 }
 
-console.log(`Import boundary OK (${files.length} New files).`);
+console.log(`Import boundary OK (${files.length} New source files, ${runtimeFiles.length} runtime files).`);

@@ -169,12 +169,15 @@ async function main() {
   let hasWarnings = false;
 
   const repoMapTriggers = [
-    'src/',
-    'api/',
+    'apps/new/src/',
+    'apps/new/api/',
+    'classic/src/',
+    'server/',
+    'packages/server/',
+    'packages/shared/',
     'scripts/',
     'package.json',
     'vite.config.js',
-    'vercel.json',
   ];
 
   if (matchesPatterns(changedFiles, repoMapTriggers)) {

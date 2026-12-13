@@ -1,5 +1,5 @@
 import { requireSession } from '../../../packages/server/serverAuth.js';
-import { readJsonBody } from '../../../packages/server/vercelRequest.js';
+import { readJsonBody } from '../../../packages/server/httpRequest.js';
 
 const ALLOWED_HOSTS = new Set([
     'graph.microsoft.com',

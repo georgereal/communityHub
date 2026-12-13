@@ -900,7 +900,7 @@ export async function createBulkMaintenanceInvoices({
         }));
     }
 
-    // Chunk to stay under Vercel Hobby 10s / large-payload limits (see nobroker import).
+    // Chunk large imports so individual API requests stay bounded.
     const invoiceChunkSize = 100;
     for (let i = 0; i < invoiceDocs.length; i += invoiceChunkSize) {
         // eslint-disable-next-line no-await-in-loop

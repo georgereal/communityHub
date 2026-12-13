@@ -2,7 +2,8 @@
 import { fnFinances, fnLedger, ensureFnClassicShape } from './classicState.js';
 /**
  * NoBroker "invoices raised" monthly export → DB + finance report stacks.
- * Current-period charge heads only (no arrears / DPC). Month from Start Period Date.
+ * Current-period charge heads, including current late-payment/fine charges but
+ * excluding arrears, interest, taxes, totals, and balances. Month from Start Period Date.
  * Reads .xls and .xlsx via SheetJS (NoBroker often exports legacy .xls).
  */
 import { portalState } from '../store.js';
@@ -172,6 +173,37 @@ const PREFERRED_HEAD_LABELS = [
   'Car Parking',
   'Home water consumption charges',
   'Non Occupancy Charges',
+  'Late payment charges',
+  'Cheque Dishonour Charges',
+];
+
+const LATE_PAYMENT_CHARGES_LABEL = 'Late payment charges';
+const LATE_PAYMENT_CHARGE_NORMS = new Set([
+  'dpc lpc',
+  'dpc',
+  'lpc',
+  'late payment charge',
+  'late payment charges',
+  'late fee',
+  'late fees',
+]);
+
+const isLatePaymentChargeNorm = (norm) => LATE_PAYMENT_CHARGE_NORMS.has(norm);
+
+/**
+ * NoBroker places some current-period adjustment columns outside the charge-head
+ * column window in wide exports. Import these explicitly, while continuing to
+ * exclude arrears, interest, taxes, totals, balances, and payable columns.
+ */
+const EXPLICIT_WIDE_CHARGE_COLUMNS = [
+  {
+    aliases: ['dpc/lpc', 'dpc', 'lpc', 'late payment charges', 'late payment charge', 'late fees', 'late fee'],
+    label: LATE_PAYMENT_CHARGES_LABEL,
+  },
+  {
+    aliases: ['cheque dishonour charges', 'cheque dishonour charge'],
+    label: 'Cheque Dishonour Charges',
+  },
 ];
 
 const preferredLabelFor = (norm) => {
@@ -180,7 +212,9 @@ const preferredLabelFor = (norm) => {
 };
 
 const displayLabelForHeader = (raw) => {
-  const preferred = preferredLabelFor(normHeader(raw));
+  const norm = normHeader(raw);
+  if (isLatePaymentChargeNorm(norm)) return LATE_PAYMENT_CHARGES_LABEL;
+  const preferred = preferredLabelFor(norm);
   return preferred || cellValueToText(raw) || String(raw || '').trim();
 };
 
@@ -189,6 +223,7 @@ const ARREARS_HEAD_RE = /arrears|dpc|lpc|interest|rebate|advance|payable|balance
 const isChargeHeadName = (name) => {
   const n = normHeader(name);
   if (!n) return false;
+  if (isLatePaymentChargeNorm(n)) return true;
   if (META_HEADERS.has(n) || isTaxOrTotalHeader(n)) return false;
   if (ARREARS_HEAD_RE.test(n)) return false;
   return true;
@@ -395,9 +430,11 @@ const summarizeRowsForError = (sheets) => {
 };
 
 const finalizeRows = (parsedRows, candidateChargeCols, sumsByNorm) => {
-  const activeHeads = candidateChargeCols
-    .filter((c) => preferredLabelFor(c.norm) || (sumsByNorm.get(c.norm) || 0) > 0.001)
-    .map((c) => c.label);
+  const activeHeads = [...new Set(
+    candidateChargeCols
+      .filter((c) => preferredLabelFor(c.norm) || (sumsByNorm.get(c.norm) || 0) > 0.001)
+      .map((c) => c.label),
+  )];
 
   const orderedHeads = [
     ...PREFERRED_HEAD_LABELS.filter((l) => activeHeads.includes(l)),
@@ -482,6 +519,16 @@ export async function parseNoBrokerInvoicesRaisedFile(file) {
         if (norm === na) return col;
         if (norm.startsWith(`${na} `) || norm.endsWith(` ${na}`)) return col;
       }
+    }
+    return null;
+  };
+
+  // Financial adjustment columns must exact-match. A fuzzy suffix match would
+  // otherwise confuse "SGST on DPC/LPC" with the current "DPC/LPC" charge.
+  const exactColFor = (...aliases) => {
+    for (const a of aliases) {
+      const c = normToCol.get(normHeader(a));
+      if (c != null) return c;
     }
     return null;
   };
@@ -606,6 +653,7 @@ export async function parseNoBrokerInvoicesRaisedFile(file) {
   const invoiceColNum = invoiceCol;
   let stopCol = null;
   for (const [norm, col] of normToCol.entries()) {
+    if (col <= invoiceColNum) continue;
     if (norm === 'sgst' || norm === 'cgst' || norm.startsWith('sgst') || norm.startsWith('cgst')) {
       if (stopCol == null || col < stopCol) stopCol = col;
     }
@@ -625,9 +673,24 @@ export async function parseNoBrokerInvoicesRaisedFile(file) {
     if (col <= invoiceColNum) return;
     if (stopCol != null && col >= stopCol) return;
     if (META_HEADERS.has(norm)) return;
-    if (isTaxOrTotalHeader(norm)) return;
+    if (!isLatePaymentChargeNorm(norm) && isTaxOrTotalHeader(norm)) return;
     if (norm.includes('day')) return;
     candidateChargeCols.push({ col, raw, norm, label: displayLabelForHeader(raw) });
+  });
+
+  EXPLICIT_WIDE_CHARGE_COLUMNS.forEach(({ aliases, label }) => {
+    for (const alias of aliases) {
+      const col = exactColFor(alias);
+      if (col == null) continue;
+      if (candidateChargeCols.some((c) => c.col === col || c.label === label)) break;
+      candidateChargeCols.push({
+        col,
+        raw: headersByCol[col] || label,
+        norm: normHeader(headersByCol[col] || alias),
+        label,
+      });
+      break;
+    }
   });
 
   const sumsByNorm = new Map(candidateChargeCols.map((c) => [c.norm, 0]));
@@ -647,7 +710,7 @@ export async function parseNoBrokerInvoicesRaisedFile(file) {
     const charges = {};
     candidateChargeCols.forEach(({ col, norm, label }) => {
       const amt = parseAmount(gridCell(row, col));
-      charges[label] = amt;
+      charges[label] = (charges[label] || 0) + amt;
       sumsByNorm.set(norm, (sumsByNorm.get(norm) || 0) + Math.abs(amt));
     });
 
@@ -713,7 +776,7 @@ export async function applyNoBrokerInvoicesRaisedImport(parsed) {
   }));
 
   // Keep chunks modest: each row carries a `raw` spreadsheet snapshot, and
-  // Vercel Hobby caps finance-rest at 10s (see vercel.json maxDuration).
+  // Keep individual API requests bounded for large imports.
   const chunkSize = 100;
   const inserted = [];
   for (let i = 0; i < payload.length; i += chunkSize) {

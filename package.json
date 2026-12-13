@@ -10,7 +10,6 @@
     "start": "node server/index.js",
     "deploy:hetzner": "bash scripts/deploy/deploy-hetzner.sh",
     "bootstrap:hetzner": "bash scripts/deploy/bootstrap-hetzner.sh",
-    "verify:vercel-api": "node scripts/verify-vercel-api.mjs",
     "migrate:finance-mongo": "node scripts/migrate-finance-to-mongo.mjs",
     "migrate:finance-mongo-remodel": "node scripts/remodel-finance-mongo.mjs",
     "migrate:property-mongo": "node scripts/migrate-property-to-mongo.mjs",
@@ -19,11 +18,14 @@
     "migrate:logs-mongo": "node scripts/migrate-logs-to-mongo.mjs",
     "migrate:integrations-mongo": "node scripts/migrate-integrations-to-mongo.mjs",
     "migrate:ledger-sync-mongo": "node scripts/migrate-ledger-sync-to-mongo.mjs",
+    "backfill:nobroker-late-charges": "node scripts/backfill-nobroker-late-charges.mjs",
     "apply:office-manager-rbac": "node scripts/apply-office-manager-finance-rbac.mjs",
     "consolidate:vendors-mongo": "node scripts/consolidate-vendors-mongo.mjs",
     "generate-repo-map": "node scripts/utilities/generate-repo-map.js",
     "check:import-boundary": "node scripts/check-import-boundary.mjs",
-    "setup:hooks": "node scripts/git-hooks/install-hooks.js"
+    "setup:hooks": "node scripts/git-hooks/install-hooks.js",
+    "verify:server-api": "node scripts/verify-server-api.mjs",
+    "verify:hetzner-runtime": "node scripts/verify-hetzner-runtime.mjs"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

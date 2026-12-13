@@ -1,5 +1,5 @@
-import { prepareImportedStatementLines } from '../../../../classic/src/bankStatementOrdering.js';
-import { extractOcrRowIndexFromTxn } from '../../../../classic/src/bankStatementLineUtils.js';
+import { prepareImportedStatementLines } from '../../../../packages/shared/bankStatementOrdering.js';
+import { extractOcrRowIndexFromTxn } from '../../../../packages/shared/bankStatementLineUtils.js';
 
 const MONTHS_SHORT = {
     jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
@@ -11,8 +11,6 @@ function parseDate(val) {
     if (val instanceof Date) return val.toISOString().slice(0, 10);
     const s = String(val).trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const d = new Date(s);
-    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
     const monthMatch = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2}|\d{4})$/);
     if (monthMatch) {
         const [, day, mon, year] = monthMatch;
@@ -23,6 +21,8 @@ function parseDate(val) {
         if (Number.isNaN(dt.getTime())) return null;
         return dt.toISOString().slice(0, 10);
     }
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
     const parts = s.split(/[\/\-]/);
     if (parts.length === 3) {
         const [a, b, c] = parts.map((x) => parseInt(x, 10));

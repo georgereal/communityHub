@@ -7,7 +7,7 @@ import {
     getBankOpeningConfig,
     reorderBankStatementLines,
 } from './bankReconciliation.js';
-import { compareLineOrder, linePassbookBalance, ORDER_SOURCE } from './bankStatementOrdering.js';
+import { compareLineOrder, linePassbookBalance, ORDER_SOURCE } from '../../packages/shared/bankStatementOrdering.js';
 
 const PASSBOOK_IMPORT_PREFIX = 'evolyx-passbook:';
 

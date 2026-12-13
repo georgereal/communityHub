@@ -1090,6 +1090,20 @@ html.qc-open body {
   align-items: flex-start;
 }
 
+/* Clickable pivot amounts navigate to filtered source rows */
+html[data-finance-app="1"] .fa-pivot-cell--clickable {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 0.18em;
+}
+
+html[data-finance-app="1"] .fa-pivot-cell--clickable:hover,
+html[data-finance-app="1"] .fa-pivot-cell--clickable:focus-visible {
+  background: #eff6ff;
+  outline: none;
+}
+
 /* Reports pivots: freeze the category/label column while scrolling right */
 html[data-finance-app="1"] #fn-subview-reports .fa-pivot-table th:first-child,
 html[data-finance-app="1"] #fn-subview-reports .fa-pivot-table td:first-child {

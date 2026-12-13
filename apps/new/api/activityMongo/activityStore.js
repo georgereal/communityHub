@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { getMongoDb } from '../../../../packages/server/mongoClient.js';
-import { getQueryParam } from '../../../../packages/server/vercelRequest.js';
+import { getQueryParam } from '../../../../packages/server/httpRequest.js';
 import { badRequest } from './errors.js';
 import { COL_ACTIVITY, COL_VEHICLE, ensureActivityIndexes } from './indexes.js';
 

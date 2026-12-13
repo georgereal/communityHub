@@ -4,7 +4,7 @@
  */
 import { requireSession } from '../../../packages/server/serverAuth.js';
 import { assertUuid } from '../../../packages/server/ids.js';
-import { getQueryParam } from '../../../packages/server/vercelRequest.js';
+import { getQueryParam } from '../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../packages/server/mongoClient.js';
 import {
     LEDGER_SUMMARY_ENTRY_PROJECTION,

@@ -89,7 +89,7 @@ Important flags:
 npm run deploy:hetzner
 ```
 
-Builds locally, rsyncs `dist/`, `api/`, `apps/new/api/`, `classic/api/`, `packages/`, `server/`, runs `npm ci --omit=dev` on the VM, restarts `communityhub`.
+Builds locally, verifies the server runtime import graph, rsyncs `dist/`, `apps/new/api/`, `packages/`, and `server/`, runs `npm ci --omit=dev` on the VM, and restarts `communityhub`. Obsolete remote `api/` and `classic/api/` artifacts are inert because the server no longer reads them; remove them explicitly with `HETZNER_REMOVE_LEGACY_RUNTIME=1 npm run deploy:hetzner` after validating the first server-native deploy.
 
 ### 1.6 DNS
 
@@ -228,13 +228,13 @@ scripts/deploy/
   hetzner.deploy.env.example
   hetzner.deploy.env            # gitignored
 docs/deploy/HETZNER.md          # this runbook
-server/                         # long-running Node entry (shared with Vite API adapter)
+server/                         # long-running Node entry + explicit server-native API router
 ```
 
 ### VM
 
 ```
-/opt/communityhub/                    # app (dist, api, server, packages, …)
+/opt/communityhub/                    # app (dist, apps/new/api, server, packages, …)
 /etc/communityhub.env                 # secrets (EnvironmentFile)
 /etc/caddy/Caddyfile                  # shared root — imports sites/*.caddy only
 /etc/caddy/sites/communityhub.caddy   # this app’s site fragment (ours)
@@ -250,6 +250,7 @@ server/                         # long-running Node entry (shared with Vite API 
 | Symptom | Check |
 | --- | --- |
 | `Permission denied (publickey)` | `-i ~/.ssh/id_ed25519_hetzner`, key in Hetzner |
+| Deploy stops at runtime verification | Read the reported import chain; move runtime-shared code into `packages/` or `apps/new/api` — do not re-add `classic/` to the deploy |
 | `workspace-boot` 401 only | Normal until signed in; then Firebase authorized domain + cookies |
 | No `auth-session` logs | Login failed in browser (Firebase authorized domains) |
 | HTTPS TLS errors right after DNS | Wait for Caddy ACME; `journalctl -u caddy -f` |
@@ -262,4 +263,4 @@ server/                         # long-running Node entry (shared with Vite API 
 
 ## 7. Architecture note
 
-Same handlers as Vite/Vercel: `server/vercelStyleApi.js` mounts root `api/*`. Static SPA rewrites live in `server/staticRoutes.js`. See `docs/ARCHITECTURE_NEW.md` for Mongo REST domains.
+Production uses explicit server-native routing: `server/index.js` → `server/apiRouter.js` → the route table in `server/apiRouteDefs.js`. Vite dev uses the same route table, with Vite SSR module loading only for hot reload. Static SPA rewrites live in `server/staticRoutes.js`. See `docs/ARCHITECTURE_NEW.md` for Mongo REST domains and `docs/SERVER_NATIVE_MIGRATION.md` for the migration record.

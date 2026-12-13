@@ -1,7 +1,7 @@
 /**
  * Bank statement line classification rules — pattern → category/vendor.
  */
-import { bankLineType } from './bankStatementLineUtils.js';
+import { bankLineType } from '../../packages/shared/bankStatementLineUtils.js';
 
 export function sortClassificationRules(rules = []) {
     return [...rules].sort((a, b) => {

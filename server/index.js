@@ -1,6 +1,6 @@
 /**
- * Long-running CommunityHub server for Oracle ARM (or any VPS).
- * Serves /api/* via existing Vercel-style handlers + static dist/ with SPA rewrites.
+ * Long-running CommunityHub server for Hetzner (or any VPS).
+ * Serves /api/* via the explicit server-native router + static dist/ with SPA rewrites.
  *
  *   npm run build && npm start
  *   PORT=3000 COMMUNITYHUB_ENV_FILE=/etc/communityhub.env npm start
@@ -9,11 +9,7 @@ import http from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { resolve, join, normalize } from 'node:path';
 import { loadServerEnv } from './loadEnv.js';
-import {
-    resolveApiModule,
-    parseQuery,
-    invokeApiHandler,
-} from './vercelStyleApi.js';
+import { routeApi } from './apiRouter.js';
 import { resolveStaticPath, contentTypeFor } from './staticRoutes.js';
 
 loadServerEnv();
@@ -47,27 +43,14 @@ function sendFile(res, absPath, { cacheImmutable = false } = {}) {
 }
 
 async function handleApi(req, res, pathname) {
-    const name = pathname.slice('/api/'.length);
-    if (!name) {
-        res.statusCode = 404;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: 'Not found' }));
-        return;
-    }
-
-    const resolved = resolveApiModule(name);
-    if (!resolved) {
-        res.statusCode = 404;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: 'Not found' }));
-        return;
-    }
-
-    req.query = { ...parseQuery(req.url || ''), ...(req.query || {}) };
-    res.setHeader('Cache-Control', 'no-store');
-
     try {
-        await invokeApiHandler(req, res, resolved, name);
+        const handled = await routeApi(req, res, pathname);
+        if (!handled) {
+            res.statusCode = 404;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'Not found' }));
+            return;
+        }
         if (!res.writableEnded) {
             res.statusCode = 500;
             res.setHeader('Content-Type', 'application/json');

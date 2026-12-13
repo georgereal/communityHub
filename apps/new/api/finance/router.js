@@ -8,12 +8,12 @@
  *   POST   /api/finance/ledger
  *   DELETE /api/finance/ledger/:id
  *   GET    /api/finance/vouchers
- * Deployed on Vercel as /api/finance-rest (see vercel.json rewrite);
- * nested [...path] is kept for Vite dev.
  *   POST   /api/finance/tables/:table   { op, rows|filter|patch }
+ *
+ * Routed explicitly by server/apiRouteDefs.js in the long-running Node server.
  */
 import { requireAnyApartmentPermission } from '../../../../packages/server/serverAuth.js';
-import { getQueryParam, readJsonBody } from '../../../../packages/server/vercelRequest.js';
+import { getQueryParam, pathPartsAfterPrefix, readJsonBody } from '../../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../../packages/server/mongoClient.js';
 import { logMongoApi } from '../../../../packages/server/mongoLog.js';
 import {
@@ -25,24 +25,7 @@ import {
 } from '../financeMongo/index.js';
 
 function pathPartsFromReq(req) {
-    const rewritten = req.query?.__financePath;
-    if (typeof rewritten === 'string' && rewritten) {
-        return rewritten.split('/').filter(Boolean);
-    }
-    if (Array.isArray(req.query?.path)) return req.query.path.map(String);
-    if (typeof req.query?.path === 'string' && req.query.path) {
-        return req.query.path.split('/').filter(Boolean);
-    }
-    if (Array.isArray(req.__financePath)) return req.__financePath;
-    try {
-        const raw = req.url || '';
-        const u = new URL(raw.startsWith('http') ? raw : `http://local${raw}`);
-        const idx = u.pathname.indexOf('/api/finance/');
-        if (idx >= 0) {
-            return u.pathname.slice(idx + '/api/finance/'.length).split('/').filter(Boolean);
-        }
-    } catch { /* ignore */ }
-    return [];
+    return pathPartsAfterPrefix(req, '/api/finance/');
 }
 
 function apartmentIdFrom(req, body = {}) {

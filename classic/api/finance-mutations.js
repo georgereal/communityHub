@@ -1,5 +1,5 @@
 import { requireApartmentPermission, requireAnyApartmentPermission, requireApartmentCrud } from '../../packages/server/serverAuth.js';
-import { prepareImportedStatementLines, computeRunningBalances } from '../src/bankStatementOrdering.js';
+import { prepareImportedStatementLines, computeRunningBalances } from '../../packages/shared/bankStatementOrdering.js';
 import { inferExpenseCategory, BANK_REJECT_CAT } from '../src/expenseCategories.js';
 import { findMatchingRule } from '../src/bankClassificationRules.js';
 import {

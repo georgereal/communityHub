@@ -1,7 +1,7 @@
 import { integrationsHandler } from '../../http.js';
 import { SPREADSHEET_READ_PERMS } from '../../permissions.js';
 import { listSpreadsheetRuns } from '../../spreadsheetStore.js';
-import { getQueryParam } from '../../../../../../packages/server/vercelRequest.js';
+import { getQueryParam } from '../../../../../../packages/server/httpRequest.js';
 
 /** GET /api/integrations/spreadsheet/runs?apartment_id=&limit= */
 export const handle = integrationsHandler({

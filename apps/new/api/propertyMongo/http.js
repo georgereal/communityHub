@@ -1,5 +1,5 @@
 import { requireAnyApartmentPermission } from '../../../../packages/server/serverAuth.js';
-import { getQueryParam, readJsonBody } from '../../../../packages/server/vercelRequest.js';
+import { getQueryParam, readJsonBody } from '../../../../packages/server/httpRequest.js';
 import { logMongoApi } from '../../../../packages/server/mongoLog.js';
 import { PropertyHttpError } from './errors.js';
 import { connectPropertyMongo } from './mongoose.js';

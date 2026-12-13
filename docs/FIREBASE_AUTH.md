@@ -14,7 +14,7 @@ Same email can use either method. Linking keeps the **same `user_id`**, so permi
 
 APIs accept **either** Bearer token type (`getUserFromAuthHeader`).
 
-> **Vercel note:** `firebase-admin` → `jwks-rsa` needs a CJS-compatible `jose`. This repo pins `"overrides": { "jose": "4.15.9" }` so serverless does not throw `ERR_REQUIRE_ESM`.
+> **Node note:** `firebase-admin` → `jwks-rsa` needs a CJS-compatible `jose`. This repo pins `"overrides": { "jose": "4.15.9" }` to avoid `ERR_REQUIRE_ESM`.
 
 ## 1. Firebase (social only)
 
@@ -25,7 +25,7 @@ APIs accept **either** Bearer token type (`getUserFromAuthHeader`).
 5. **Project settings → Service accounts → Generate new private key**:
    - **Local (recommended):** save as `firebase-service-account.json` in the repo root (gitignored) and set:
      `FIREBASE_SERVICE_ACCOUNT_FILE=./firebase-service-account.json`
-   - **Vercel:** do **not** set `FIREBASE_SERVICE_ACCOUNT_FILE` (the file is not in the deploy). Paste the JSON as a **single line** into `FIREBASE_SERVICE_ACCOUNT_JSON`, or use base64 in `FIREBASE_SERVICE_ACCOUNT_BASE64`.
+   - **Production/Hetzner:** prefer a single-line `FIREBASE_SERVICE_ACCOUNT_JSON` or base64 `FIREBASE_SERVICE_ACCOUNT_BASE64` in `/etc/communityhub.env`. Use `FIREBASE_SERVICE_ACCOUNT_FILE` only if the file is explicitly provisioned on the server.
    - Multiline JSON in `.env` is **not** supported and will break social login (redirect loop).
    Set `FIREBASE_PROJECT_ID` to the same project id.
 
@@ -60,7 +60,7 @@ npm run migrate:auth-firebase -- --from-json ./auth_users.json
 
 This upserts `rbac_directory` with `user_id = supabase id`, `email`, `legacy_supabase_uid`. Social-only accounts are **not** created in Firebase — users sign in with Google/GitHub once; the server attaches `firebase_uid` by verified email and keeps their permissions. Imported password hashes land on Mongo for email login (not Firebase).
 
-## 5. Local / Vercel env checklist
+## 5. Local / production env checklist
 
 | Variable | Where |
 | --- | --- |
@@ -68,7 +68,7 @@ This upserts `rbac_directory` with `user_id = supabase id`, `email`, `legacy_sup
 | `VITE_FIREBASE_*` | Browser — social only |
 | `FIREBASE_PROJECT_ID` | Server — social token verify |
 | `FIREBASE_SERVICE_ACCOUNT_FILE` | Server (local file path — preferred) |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server (single-line JSON — Vercel) |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server (single-line JSON — production-friendly) |
 | `MONGODB_URI` / `MONGODB_DB_NAME` | Server (identity + RBAC) |
 
 Email/password login works **without** Firebase if social buttons are unused. Social login needs Firebase Admin + web config. Keep Supabase vars only if Classic Postgres / leftover helpers still run.

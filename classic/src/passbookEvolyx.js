@@ -3,8 +3,8 @@
  */
 import { portalState, isPlaceholderApartmentId } from './store.js';
 import { readApiJson } from './apiJson.js';
-import { prepareImportedStatementLines } from './bankStatementOrdering.js';
-import { extractOcrRowIndexFromTxn } from './bankStatementLineUtils.js';
+import { prepareImportedStatementLines } from '../../packages/shared/bankStatementOrdering.js';
+import { extractOcrRowIndexFromTxn } from '../../packages/shared/bankStatementLineUtils.js';
 
 export const PASSBOOK_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp';
 export const PASSBOOK_MAX_FILES = 20;

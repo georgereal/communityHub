@@ -1,4 +1,4 @@
-import { bankLineFingerprint } from './bankStatementLineUtils.js';
+import { bankLineFingerprint } from '../../packages/shared/bankStatementLineUtils.js';
 
 export const IMPORT_LINE_STATUS = {
     IMPORTED: 'imported',

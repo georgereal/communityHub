@@ -1,16 +1,11 @@
 /**
- * Identity / admin domain — RBAC, workspace boot, home dashboard KPIs.
- * vercel.json rewrites keep legacy URLs (/api/rbac-mongo, /api/new/workspace-boot, …).
+ * Identity / admin domain router — RBAC, workspace boot, and home dashboard KPIs.
  */
 import rbacMongo from './rbac-mongo.js';
 import workspaceBoot from './workspace-boot.js';
 import dashboardSummary from './dashboard-summary.js';
 
 function identityPathFromReq(req) {
-    const rewritten = req.query?.__identityPath;
-    if (typeof rewritten === 'string' && rewritten) {
-        return rewritten.replace(/^\/+|\/+$/g, '');
-    }
     try {
         const raw = req.url || '';
         const u = new URL(raw.startsWith('http') ? raw : `http://local${raw}`);
@@ -22,9 +17,9 @@ function identityPathFromReq(req) {
         if (path.endsWith('/dashboard-summary') || path.includes('/identity/dashboard-summary')) {
             return 'dashboard-summary';
         }
-        const idx = path.indexOf('/api/identity/');
-        if (idx >= 0) {
-            return path.slice(idx + '/api/identity/'.length).split('/').filter(Boolean).join('/');
+        const prefix = '/api/identity/';
+        if (path.startsWith(prefix)) {
+            return path.slice(prefix.length).split('/').filter(Boolean).join('/');
         }
     } catch { /* ignore */ }
     return '';

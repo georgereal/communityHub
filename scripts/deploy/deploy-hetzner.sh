@@ -47,9 +47,12 @@ else
   fi
 fi
 
+echo "==> Verifying Hetzner runtime module graph"
+node scripts/verify-hetzner-runtime.mjs
+
 echo "==> Ensuring remote directory"
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "sudo mkdir -p '${HETZNER_APP_DIR}/apps/new' '${HETZNER_APP_DIR}/classic' && sudo chown -R \"\$(whoami):\" '${HETZNER_APP_DIR}'"
+  "sudo mkdir -p '${HETZNER_APP_DIR}/apps/new' && sudo chown -R \"\$(whoami):\" '${HETZNER_APP_DIR}'"
 
 RSYNC_EXCLUDES=(
   --exclude '.git/'
@@ -64,15 +67,11 @@ echo "==> Rsync runtime files"
 rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
   "$ROOT/dist/" "$REMOTE:$HETZNER_APP_DIR/dist/"
 rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
-  "$ROOT/api/" "$REMOTE:$HETZNER_APP_DIR/api/"
-rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
   "$ROOT/server/" "$REMOTE:$HETZNER_APP_DIR/server/"
 rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
   "$ROOT/packages/" "$REMOTE:$HETZNER_APP_DIR/packages/"
 rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
   "$ROOT/apps/new/api/" "$REMOTE:$HETZNER_APP_DIR/apps/new/api/"
-rsync -az --delete -e "$RSYNC_RSH" "${RSYNC_EXCLUDES[@]}" \
-  "$ROOT/classic/api/" "$REMOTE:$HETZNER_APP_DIR/classic/api/"
 rsync -az -e "$RSYNC_RSH" \
   "$ROOT/package.json" "$ROOT/package-lock.json" \
   "$REMOTE:$HETZNER_APP_DIR/"
@@ -112,7 +111,7 @@ ssh "${SSH_OPTS[@]}" "$REMOTE" bash -s <<EOF
 set -euo pipefail
 APP_DIR='$HETZNER_APP_DIR'
 cd "\$APP_DIR"
-mkdir -p apps/new classic
+mkdir -p apps/new
 npm ci --omit=dev
 if id communityhub >/dev/null 2>&1; then
   sudo chown -R communityhub:communityhub "\$APP_DIR"
@@ -127,5 +126,14 @@ curl -fsS http://127.0.0.1:3000/healthz
 echo
 sudo systemctl --no-pager --full status communityhub | head -n 20
 EOF
+
+if [[ "${HETZNER_REMOVE_LEGACY_RUNTIME:-0}" == "1" ]]; then
+  echo "==> Removing obsolete serverless compatibility artifacts"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" \
+    "set -e; sudo rm -rf '${HETZNER_APP_DIR}/api' '${HETZNER_APP_DIR}/classic/api'; sudo rmdir '${HETZNER_APP_DIR}/classic' 2>/dev/null || true"
+else
+  echo "==> Leaving obsolete remote api/ and classic/api artifacts inert"
+  echo "    Set HETZNER_REMOVE_LEGACY_RUNTIME=1 to remove them after a successful deploy."
+fi
 
 echo "==> Deploy complete → ${REMOTE}:${HETZNER_APP_DIR}"

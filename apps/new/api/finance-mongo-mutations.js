@@ -8,7 +8,7 @@ import {
     requireApartmentPermission,
     requireApartmentCrud,
 } from '../../../packages/server/serverAuth.js';
-import { readJsonBody } from '../../../packages/server/vercelRequest.js';
+import { readJsonBody } from '../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../packages/server/mongoClient.js';
 import { logMongoApi } from '../../../packages/server/mongoLog.js';
 import { loadBankLedgerChronological } from './financeMongo/services/ledgerBalances.js';
@@ -2380,7 +2380,7 @@ async function deleteExpensePlanRecurring(db, apartmentId, body) {
     return { ok: true, id, config };
 }
 
-/** Chunked unordered bulk upsert — avoids Vercel 10s timeouts on multi-row tableWrite. */
+/** Chunked unordered bulk upsert — keeps multi-row tableWrite requests bounded. */
 async function bulkReplaceUpsert(collection, docs) {
     if (!docs.length) return;
     const ops = docs.map((doc) => ({

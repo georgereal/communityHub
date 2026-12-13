@@ -1,12 +1,12 @@
-import { requireSession } from '../../packages/server/serverAuth.js';
-import { readJsonBody } from '../../packages/server/vercelRequest.js';
+import { requireSession } from '../../../packages/server/serverAuth.js';
+import { readJsonBody } from '../../../packages/server/httpRequest.js';
 import {
     isR2Configured,
     r2PresignedGetUrl,
     r2DeleteObjects,
     attachmentObjectKey,
     isAllowedFinanceDocObjectKey,
-} from '../../packages/server/r2Storage.js';
+} from '../../../packages/server/r2Storage.js';
 
 function logStorage(userId, action, bucket, path, ms, error) {
     console.log(JSON.stringify({

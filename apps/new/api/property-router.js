@@ -1,7 +1,6 @@
 /**
- * Top-level Vercel function for Property-New REST.
- * Nested `api/property/**` files each become a separate isolate (and Mongo pool).
- * Rewrites in vercel.json send /api/property/* here so one warm client is reused.
+ * Property domain router — units, residents, vehicles, and parking slots.
+ * One long-lived router keeps the Mongo client warm across requests.
  */
 import { handle as state } from './propertyMongo/routes/state.js';
 import { handle as units } from './propertyMongo/routes/units.js';
@@ -18,23 +17,10 @@ import { handle as slots } from './propertyMongo/routes/slots.js';
 import { handle as slotsItem } from './propertyMongo/routes/slots/[id].js';
 import { handle as slotsAssign } from './propertyMongo/routes/slots/[id]/assign.js';
 import { handle as slotsRelease } from './propertyMongo/routes/slots/[id]/release.js';
+import { pathPartsAfterPrefix } from '../../../packages/server/httpRequest.js';
 
 function pathPartsFromReq(req) {
-    const rewritten = req.query?.__propertyPath;
-    if (typeof rewritten === 'string' && rewritten) {
-        return rewritten.split('/').filter(Boolean);
-    }
-    if (Array.isArray(req.__propertyPath)) return req.__propertyPath.map(String);
-    if (Array.isArray(req.query?.path)) return req.query.path.map(String);
-    try {
-        const raw = req.url || '';
-        const u = new URL(raw.startsWith('http') ? raw : `http://local${raw}`);
-        const idx = u.pathname.indexOf('/api/property/');
-        if (idx >= 0) {
-            return u.pathname.slice(idx + '/api/property/'.length).split('/').filter(Boolean);
-        }
-    } catch { /* ignore */ }
-    return [];
+    return pathPartsAfterPrefix(req, '/api/property/');
 }
 
 function resolvePropertyRoute(parts) {

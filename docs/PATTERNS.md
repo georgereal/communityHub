@@ -193,7 +193,7 @@ auto-derive — that happens client-side via `classifyUnitOccupancy()`.
 
 ### New — `apps/new/src/runtime/state.js`
 
-- Uses **MongoDB** as the backing store via Vercel serverless API routes.
+- Uses **MongoDB** as the backing store via the explicit server-native API routes.
 - `portalState` is a simpler in-memory object; `pullState()` is essentially a
   no-op (state is fetched per-API-call).
 - `loadPropertyState()` in `apps/new/src/propertyApp/client.js` fetches
@@ -323,7 +323,7 @@ re-renders from fresh server data.
 - Ledger column mapping: `ledgerColumnMapping.js` allows users to map
   spreadsheet columns to ledger fields.
 - `ledgerTransform.js` transforms raw rows into `journal_entry` records.
-- Bank statement imports go through `bankStatementOrdering.js` for line
+- Bank statement imports go through `packages/shared/bankStatementOrdering.js` for line
   ordering, then `bankClassificationRules.js` for auto-categorization.
 
 ### Bills & receipts Excel — review before write
@@ -959,3 +959,108 @@ Config: the `bill_reader` external-connection row overrides workflow credentials
 that row, the service falls back to the `passbook_reader` connection's base URL + API key
 (same Evolyx account) with the default bill-extraction workflow id. Webhook override URLs
 shared with passbook get their leaf path swapped to `bill-parse-webhook` automatically.
+
+---
+
+## 26. Server-native API routing and module ownership
+
+**Files:** `server/apiRouteDefs.js`, `server/apiRouter.js`, `server/apiRouterCore.js`,
+`viteApiDev.js`, `apps/new/api/*-router.js`, `apps/new/api/finance/router.js`,
+`packages/server/httpRequest.js`, `packages/shared/*`.
+
+The production Node server does **not** discover API handlers from the filesystem.
+Every public exact path or prefix is declared in `API_ROUTE_DEFINITIONS`, statically
+imported in `server/apiRouter.js`, and invoked through the shared request adapter in
+`server/apiRouterCore.js`.
+
+Behavioral rules:
+
+1. Domain routers derive subpaths from the real request URL. Do not introduce
+   rewrite-state query parameters or hidden request fields to communicate routing.
+2. Exact legacy aliases (for example `/api/passbook-jobs`) must be explicit entries
+   in `server/apiRouteDefs.js`; do not hide them inside domain routers.
+3. Runtime/server code imports shared pure helpers from `packages/shared` and
+   server infrastructure from `packages/server`. It must not depend on implementation
+   files under `classic/src` or browser source under `apps/new/src`.
+4. Vite dev uses the same route definitions and invocation adapter as production.
+   Vite SSR module loading is only a hot-reload mechanism, not a separate router.
+5. Before deployment, `scripts/verify-hetzner-runtime.mjs` must prove that every
+   module reachable from `server/index.js` is inside the runtime tree copied to
+   Hetzner. This turns missing-file production failures into local deploy failures.
+
+When adding an endpoint, first look for the owning domain router. Add a new public
+prefix or exact alias only when the endpoint does not belong under an existing
+domain, then update `server/apiRouteDefs.js`, `server/apiRouter.js`,
+`docs/ARCHITECTURE_NEW.md`, and regenerate `docs/REPO_MAP.md`.
+
+---
+
+## 27. NoBroker invoices raised — current charges vs arrears/totals
+
+**Files:** `apps/new/src/financeNew/nobrokerInvoicesRaised.js`,
+`apps/new/src/financeNew/financeAnalytics.js`,
+`apps/new/src/financeNew/invoicesRaisedPage.js`,
+`scripts/backfill-nobroker-late-charges.mjs`.
+
+`nobroker_invoices.charges` is the canonical normalized amount map used by the
+invoices-raised pivot, charts, invoice list, and collection-gap report. `raw` is
+only the preserved spreadsheet snapshot and is not the reporting source.
+
+Normalization rules:
+
+1. Import current-period charge heads, including current late-payment charges
+   (`DPC/LPC`, `Late payment charges`, `late fee` aliases) and cheque-dishonour
+   fines. `DPC/LPC` is canonicalized to **`Late payment charges`**.
+2. These adjustment columns can sit outside the positional charge-column window
+   in NoBroker wide exports, so the importer explicitly resolves them by header
+   name rather than relying only on column position.
+3. Continue excluding opening arrears and non-charge columns: `DPC/LPC Arrears`,
+   interest/interest arrears, SGST/CGST/IGST, taxable amounts, payable amounts,
+   totals, advances, balances, and net/gross amount columns.
+4. `total_raised` is the sum of normalized `charges`, not necessarily the raw
+   NoBroker `Total` or `Payable Amount`. In particular, raw `Total` may exclude
+   current late-payment charges while `Payable Amount` may also include arrears.
+5. Existing rows imported before this rule can be normalized with
+   `npm run backfill:nobroker-late-charges -- --dry-run` and then `--apply`.
+   The script reads only the preserved `raw` columns and never treats arrears or
+   tax columns as current charges.
+
+When adding another NoBroker adjustment column, decide explicitly whether it is
+a current-period invoice charge or an arrears/total/tax field before adding it
+to the importer.
+
+---
+
+## 28. Reports pivot drilldown handoff
+
+**Files:** `apps/new/src/financeNew/financeAnalytics.js`,
+`apps/new/src/financeNew/invoicesRaisedPage.js`,
+`apps/new/src/financeNew/ledgerFilter.js`.
+
+Report pivot amount cells are source-row drilldowns, not just visual totals.
+The pivot renderer emits structured `data-pivot-*` attributes for four scopes:
+
+1. **cell** — row key plus exact month.
+2. **row-total** — row key plus the visible month range.
+3. **col-total** — exact month only.
+4. **grand-total** — visible month range only.
+
+Income/expense pivots hand these attributes to the ledger filter. The
+invoices-raised pivot instead navigates to
+`/finance/invoices-raised.html` with explicit query parameters:
+
+- `charge` — canonical charge-head key, when the scope includes a row.
+- `month=YYYY-MM` — exact month for cell/column-total scopes.
+- `from=YYYY-MM&to=YYYY-MM` — inclusive visible range for row/grand totals.
+
+The invoices page treats those query parameters as a temporary drilldown
+filter: it compares them with the first seven characters of `billing_month`
+(billing months are stored as `YYYY-MM-01`) and, when `charge` is present,
+includes only rows where that normalized charge amount is non-zero. It also
+makes the charge column visible in memory and labels the filter in the page
+metadata. **Clear filters** removes both the manual column filters and the
+pivot drilldown query state.
+
+When adding another pivot target, prefer explicit query parameters parsed by
+the destination page over shared mutable module state; MPAs load in separate
+documents and must survive login redirects and full-page refreshes.

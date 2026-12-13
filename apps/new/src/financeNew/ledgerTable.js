@@ -45,7 +45,7 @@ import {
     buildSameDayLedgerOrderMeta,
     moveLedgerTxnInDay,
 } from './ledgerStatementContext.js';
-import { formatOcrRowDisplay } from '../bankStatementLineUtils.js';
+import { formatOcrRowDisplay } from '../../../../packages/shared/bankStatementLineUtils.js';
 import { isBankPettyFunding } from './cashFloatPredicates.js';
 import { paymentInfo, formatVendorParticulars } from './financeDocuments.js';
 import { can } from '../capabilities.js';

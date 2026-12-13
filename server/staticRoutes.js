@@ -1,5 +1,6 @@
 /**
- * Mirrors vercel.json HTML rewrites for the long-running Node server.
+ * HTML route fallbacks for the long-running Node server.
+ * Keep these aligned with the MPA entries in viteAppLayout.js.
  * Returns a relative path under dist/, or null to fall through to 404.
  */
 export function resolveStaticPath(pathname) {

@@ -1,11 +1,8 @@
 /**
- * Top-level Vercel function for Integrations REST (Mongo).
- * Domain: external provider credentials + Evolyx passbook OCR + ledger spreadsheet sync.
+ * Integrations domain router — external provider credentials, Evolyx OCR,
+ * bill parsing, and ledger spreadsheet sync.
  *
- * Rewrites in vercel.json send /api/integrations/* here.
- * Legacy classic paths (/api/external-connections, /api/passbook-*, /api/oauth-*, /api/external-proxy)
- * also rewrite here so Hobby stays under the 12-function limit.
- *
+ * Legacy exact-path aliases are declared explicitly in server/apiRouteDefs.js.
  * Public Evolyx callback remains POST /api/passbook-webhook (Mongo-backed).
  */
 import { handle as connections } from './integrationsMongo/routes/connections.js';
@@ -17,42 +14,14 @@ import { handle as spreadsheetSettings } from './integrationsMongo/routes/spread
 import { handle as spreadsheetOAuthApps } from './integrationsMongo/routes/spreadsheet/oauth-apps.js';
 import { handle as spreadsheetOAuthConnections } from './integrationsMongo/routes/spreadsheet/oauth-connections.js';
 import { handle as spreadsheetRuns } from './integrationsMongo/routes/spreadsheet/runs.js';
-import legacyExternalConnections from './external-connections.js';
-import legacyPassbookJobs from './passbook-jobs.js';
-import legacyPassbookParse from './passbook-parse.js';
-import legacyExternalProxy from './external-proxy.js';
-import legacyOauthMicrosoft from '../../../packages/server/oauth-microsoft.js';
-import legacyOauthService from '../../../packages/server/oauth-service.js';
+import { pathPartsAfterPrefix } from '../../../packages/server/httpRequest.js';
 
 function pathPartsFromReq(req) {
-    const rewritten = req.query?.__integrationsPath;
-    if (typeof rewritten === 'string' && rewritten) {
-        return rewritten.split('/').filter(Boolean);
-    }
-    if (Array.isArray(req.__integrationsPath)) return req.__integrationsPath.map(String);
-    if (Array.isArray(req.query?.path)) return req.query.path.map(String);
-    try {
-        const raw = req.url || '';
-        const u = new URL(raw.startsWith('http') ? raw : `http://local${raw}`);
-        const idx = u.pathname.indexOf('/api/integrations/');
-        if (idx >= 0) {
-            return u.pathname.slice(idx + '/api/integrations/'.length).split('/').filter(Boolean);
-        }
-    } catch { /* ignore */ }
-    return [];
+    return pathPartsAfterPrefix(req, '/api/integrations/');
 }
 
 function resolveIntegrationsRoute(parts) {
     const [a, b, c, d] = parts;
-    if (a === '_legacy') {
-        if (b === 'external-connections' && !c) return { handler: legacyExternalConnections };
-        if (b === 'passbook-jobs' && !c) return { handler: legacyPassbookJobs };
-        if (b === 'passbook-parse' && !c) return { handler: legacyPassbookParse };
-        if (b === 'external-proxy' && !c) return { handler: legacyExternalProxy };
-        if (b === 'oauth-microsoft' && !c) return { handler: legacyOauthMicrosoft };
-        if (b === 'oauth-service' && !c) return { handler: legacyOauthService };
-        return null;
-    }
     if (a === 'connections' && !b) return { handler: connections };
     if (a === 'passbook' && b === 'jobs' && c && d === 'imported') {
         return { handler: passbookJobImported, id: c };

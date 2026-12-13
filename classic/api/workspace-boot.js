@@ -4,7 +4,7 @@
  */
 import { requireSession } from '../../packages/server/serverAuth.js';
 import { createServiceClient, createUserClient } from '../../packages/server/serverSupabase.js';
-import { getQueryParam } from '../../packages/server/vercelRequest.js';
+import { getQueryParam } from '../../packages/server/httpRequest.js';
 import { isNewUiRequest } from '../../packages/server/uiMode.js';
 
 /** Prefer higher-privilege society role when multiple assignments exist. */

@@ -2,7 +2,7 @@
  * New UI workspace boot — Mongo identity + RBAC. Auth JWT only from Supabase.
  */
 import { requireSession } from '../../../packages/server/serverAuth.js';
-import { getQueryParam } from '../../../packages/server/vercelRequest.js';
+import { getQueryParam } from '../../../packages/server/httpRequest.js';
 import {
     apartmentsForUser,
     getDirectoryProfile,

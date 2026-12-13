@@ -1,9 +1,8 @@
 /**
- * Shared MongoDB client for Vercel/Node serverless.
+ * Shared MongoDB client for the long-running Node server.
  *
- * Each serverless isolate keeps one client on globalThis so warm invocations
- * reuse the pool. Keep maxPoolSize small: every function instance has its own
- * pool, so a large default (100) would exhaust Atlas connections.
+ * The process keeps one client on globalThis so requests reuse the pool. Keep
+ * maxPoolSize intentionally small unless Atlas capacity is reviewed.
  */
 import { MongoClient } from 'mongodb';
 
@@ -26,9 +25,9 @@ export function getMongoEnv() {
 
 /**
  * Options shared by the native driver and Mongoose.
- * Idle lifetime stays long so a warm isolate does not reconnect on every request.
- * Selection and connect fail in a few seconds so a dead Atlas handshake cannot
- * consume the whole 10s Vercel budget.
+ * Idle lifetime stays long so the server does not reconnect on every request.
+ * Selection and connect fail in a few seconds so a dead Atlas handshake does not
+ * pin requests indefinitely.
  */
 export function getMongoClientOptions() {
     return {

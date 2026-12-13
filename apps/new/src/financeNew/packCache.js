@@ -6,7 +6,7 @@
 import { applyMongoPacksToClassic, ensureFnClassicShape } from './classicState.js';
 import { getFinanceNew, resetFinanceNew } from './state.js';
 
-const SCHEMA = 1;
+const SCHEMA = 2;
 const PREFIX = 'ch_fn_packs_v1_';
 
 function isReloadNavigation() {

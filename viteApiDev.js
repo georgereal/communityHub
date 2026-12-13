@@ -1,7 +1,11 @@
-import { resolveApiModule, applyResolvedRoute, readBody, attachRes } from './server/vercelStyleApi.js';
+import { resolve } from 'node:path';
+import { matchApiRouteDefinition } from './server/apiRouteDefs.js';
+import { invokeApiRoute } from './server/apiRouterCore.js';
 
 /**
- * Run Vercel-style api/*.js handlers during `vite` dev.
+ * Run the same explicit API route table during Vite dev.
+ * Vite's SSR loader is used only for implementation hot-reloading; route matching
+ * is shared with production in server/apiRouteDefs.js.
  */
 export function viteApiDevPlugin(env = {}) {
     for (const [key, value] of Object.entries(env)) {
@@ -14,30 +18,23 @@ export function viteApiDevPlugin(env = {}) {
         name: 'vite-api-dev',
         configureServer(server) {
             server.middlewares.use(async (req, res, next) => {
-                const url = req.url?.split('?')[0] || '';
-                if (!url.startsWith('/api/')) return next();
+                const pathname = req.url?.split('?')[0] || '';
+                if (!pathname.startsWith('/api/')) return next();
 
-                const name = url.slice('/api/'.length);
-                if (!name) return next();
-
-                const resolved = resolveApiModule(name);
-                if (!resolved) return next();
+                const definition = matchApiRouteDefinition(pathname);
+                if (!definition) return next();
 
                 try {
-                    await readBody(req);
-                    applyResolvedRoute(req, name, resolved);
-                    const mod = await server.ssrLoadModule(resolved.file);
-                    const handler = mod.default;
-                    if (typeof handler !== 'function') return next();
-
-                    await handler(req, attachRes(res));
+                    const modulePath = resolve(process.cwd(), definition.module);
+                    const mod = await server.ssrLoadModule(modulePath);
+                    await invokeApiRoute(req, res, definition, mod.default);
                     if (!res.writableEnded) {
                         res.statusCode = 500;
                         res.setHeader('Content-Type', 'application/json');
                         res.end(JSON.stringify({ error: 'API handler did not send a response.' }));
                     }
                 } catch (err) {
-                    console.error(`[vite-api-dev] ${url}`, err);
+                    console.error(`[vite-api-dev] ${pathname}`, err);
                     if (!res.writableEnded) {
                         res.statusCode = 500;
                         res.setHeader('Content-Type', 'application/json');

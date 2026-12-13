@@ -1,6 +1,6 @@
 import { requireSession } from '../../packages/server/serverAuth.js';
 import { createServiceClient, createUserClient } from '../../packages/server/serverSupabase.js';
-import { readJsonBody } from '../../packages/server/vercelRequest.js';
+import { readJsonBody } from '../../packages/server/httpRequest.js';
 
 const ALLOWED_RPC = new Set(['no_admin_exists', 'get_ledger_sync_service_status']);
 

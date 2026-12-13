@@ -5,13 +5,16 @@ on:
     branches: [main]
     paths:
       # Only run when structural files change
-      - 'src/**'
-      - 'api/**'
+      - 'apps/new/src/**'
+      - 'apps/new/api/**'
+      - 'classic/src/**'
+      - 'server/**'
+      - 'packages/server/**'
+      - 'packages/shared/**'
       - 'scripts/**'
       - 'docs/REPO_MAP.md'
       - 'package.json'
       - 'vite.config.js'
-      - 'vercel.json'
       - '.github/workflows/repo-map-check.yml'
 
 permissions:

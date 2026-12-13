@@ -5,7 +5,7 @@
  * Generates docs/REPO_MAP.md by scanning the repository structure of the
  * CommunityHub / ApartmentMaintenance app (Vite + vanilla JS + Supabase SPA):
  *   - src/   : frontend feature modules, views, routing
- *   - api/   : Vercel serverless endpoints
+ *   - apps/new/api/ + server/   : explicit server-native API runtime
  *   - scripts/, docs/, public/
  *   - supabase_*.sql migrations at the repo root
  *   - Routes & views derived from src/navigation.js
@@ -20,6 +20,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { API_ROUTE_DEFINITIONS } from '../../server/apiRouteDefs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,8 +147,6 @@ const SRC_DESCRIPTIONS = {
   'financeReportsExport.js': 'Export finance reports (Excel)',
   'bankReconciliation.js': 'Bank reconciliation UI',
   'bankClassificationRules.js': 'Bank statement classification rules',
-  'bankStatementLineUtils.js': 'Bank statement line utilities',
-  'bankStatementOrdering.js': 'Bank statement line ordering',
   'generalLedger.js': 'General ledger entry management',
   'ledgerBalance.js': 'Ledger balance computation',
   'ledgerColumnMapping.js': 'Ledger column mapping for imports',
@@ -228,38 +227,21 @@ const SRC_DESCRIPTIONS = {
 };
 
 const API_DESCRIPTIONS = {
-  'auth-rest.js': 'Auth domain (session cookie + Mongo password)',
-  'identity-rest.js': 'Identity/admin (RBAC, workspace boot, dashboard)',
-  'finance-rest.js': 'Finance-New REST entry',
-  'integrations-rest.js': 'Integrations REST entry (connections + passbook + legacy OAuth)',
-  'activity-rest.js': 'Activity audit REST entry',
-  'property-rest.js': 'Property-New REST entry',
-  'passbook-webhook.js': 'Passbook webhook (public, Mongo)',
-  'storage.js': 'File storage',
-  'accountsAuth.js': 'Accounts/session auth endpoint',
-  'serverAuth.js': 'Server-side auth helpers',
-  'dashboard-summary.js': 'Dashboard summary endpoint (via identity-rest)',
-  'db.js': 'DB access (Supabase)',
-  'dbAccess.js': 'DB access helpers',
-  'rpc.js': 'Postgres RPC endpoint (with maxDuration)',
-  'supabaseRest.js': 'Supabase REST helper',
-  'evolyxConnection.js': 'Evolyx external connection (Mongo)',
-  'external-connections.js': 'Legacy external connections shim → integrations-rest',
-  'external-proxy.js': 'External API proxy (via integrations-rest)',
-  'finance-mutations.js': 'Finance write mutations',
-  'oauth-microsoft.js': 'Microsoft OAuth flow (via integrations-rest)',
-  'oauth-service.js': 'OAuth service helper (via integrations-rest)',
-  'passbook-jobs.js': 'Legacy passbook jobs shim → integrations-rest',
-  'passbook-parse.js': 'Legacy passbook parse shim → integrations-rest',
-  'passbookJobsStore.js': 'Passbook jobs store re-export',
-  'r2Storage.js': 'S3/R2 storage upload',
-  'state.js': 'State hydration endpoint',
-  'stateDomains.js': 'State domain data',
-  'sync.js': 'Scheduled sync (Vercel cron)',
-  'vercelRequest.js': 'Vercel request helper',
-  'rbac-mongo.js': 'Mongo identity + RBAC (via identity-rest)',
-  'uiMode.js': 'Read ch_ui_mode cookie (new vs classic)',
-  'workspace-boot.js': 'Workspace boot helper',
+  passbookWebhook: 'Passbook OCR callback webhook (public, token validated)',
+  billParseWebhook: 'Bill parsing OCR callback webhook (public, token validated)',
+  storage: 'File storage upload/download/signing (R2/S3-compatible)',
+  legacyExternalConnections: 'Legacy exact alias for external provider connections',
+  legacyPassbookJobs: 'Legacy exact alias for passbook OCR jobs',
+  legacyPassbookParse: 'Legacy exact alias for passbook parse submission',
+  legacyExternalProxy: 'Legacy exact alias for authenticated external proxy',
+  legacyOauthMicrosoft: 'Microsoft OAuth token exchange/store',
+  legacyOauthService: 'OAuth service-account/domain validation helper',
+  auth: 'Auth domain (session cookie + Mongo password login)',
+  identity: 'Identity/admin domain (RBAC, workspace boot, dashboard summary)',
+  finance: 'Finance domain REST router',
+  property: 'Property domain REST router',
+  integrations: 'Integrations domain REST router',
+  activity: 'Activity audit domain REST router',
 };
 
 /** Extract route → label → view → subview from src/navigation.js pages. */
@@ -293,7 +275,8 @@ function gather() {
     + renderTree(listFiles(path.join(ROOT, 'apps')))
     + '\n--- packages ---\n'
     + renderTree(listFiles(path.join(ROOT, 'packages')));
-  const apiTree = renderTree(listFiles(path.join(ROOT, 'api')));
+  const apiTree = renderTree(listFiles(path.join(ROOT, 'apps/new/api')));
+  const serverTree = renderTree(listFiles(path.join(ROOT, 'server')));
   const scriptsTree = renderTree(listFiles(path.join(ROOT, 'scripts')));
   const docsTree = renderTree(listFiles(path.join(ROOT, 'docs')));
   const publicTree = renderTree(listFiles(path.join(ROOT, 'public')));
@@ -307,8 +290,13 @@ function gather() {
     SRC_DESCRIPTIONS[f.split('/').pop()] || f.replace(/\.(js|css)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2'),
   ]);
 
-  const apiFiles = listFileNames(path.join(ROOT, 'api'));
-  const apiRows = apiFiles.map((f) => [f, API_DESCRIPTIONS[f] || 'Serverless endpoint']);
+  const apiRows = API_ROUTE_DEFINITIONS.map((definition) => {
+    const paths = [
+      ...(definition.exact || []),
+      ...(definition.prefixes || []).map((prefix) => `${prefix}/*`),
+    ].join(', ');
+    return [paths, API_DESCRIPTIONS[definition.key] || definition.module];
+  });
 
   const sqlMigrations = listFileNames(ROOT).filter((f) => f.startsWith('supabase_') && f.endsWith('.sql'));
   const sqlRows = sqlMigrations.map((f) => [`\`${f}\``, 'Supabase SQL migration (run manually in SQL Editor)']);
@@ -320,7 +308,7 @@ function gather() {
   const routes = extractRoutes();
   const routeRows = routes.map((r) => [r.route, r.label, r.view, r.subview || '—']);
 
-  const jsCount = countExt(path.join(ROOT, 'classic'), '.js') + countExt(path.join(ROOT, 'apps'), '.js') + countExt(path.join(ROOT, 'api'), '.js');
+  const jsCount = countExt(path.join(ROOT, 'classic'), '.js') + countExt(path.join(ROOT, 'apps'), '.js') + countExt(path.join(ROOT, 'server'), '.js') + countExt(path.join(ROOT, 'packages/server'), '.js');
   const cssCount = countExt(path.join(ROOT, 'classic'), '.css') + countExt(path.join(ROOT, 'apps'), '.css');
   const htmlCount = countExt(path.join(ROOT, 'apps'), '.html') + countExt(path.join(ROOT, 'classic'), '.html') + 2;
 
@@ -331,7 +319,7 @@ function gather() {
 
   return {
     now: new Date().toISOString().slice(0, 10),
-    srcTree, apiTree, scriptsTree, docsTree, publicTree,
+    srcTree, apiTree, serverTree, scriptsTree, docsTree, publicTree,
     srcRows, apiRows, sqlRows, topConfig, routeRows,
     jsCount, cssCount, htmlCount, devScripts,
   };
@@ -341,11 +329,11 @@ function generateRepoMap() {
   const d = gather();
   return `# CommunityHub / ApartmentMaintenance — Repository Map
 
-> **Project:** ApartmentMaintenance (CommunityHub) — two apps, one Vercel project.
-> **Shared (platform):** thin \`api/*.js\` re-exports for Vercel, plus \`packages/auth\` and \`packages/server\`.
-> **Classic (archived):** \`classic/src\`, \`classic/api\`, \`classic/sql\` — not deployed on Vercel.
+> **Project:** ApartmentMaintenance (CommunityHub) — Vite frontend MPAs plus a long-running Node API server.
+> **Classic (archived):** \`classic/src\`, \`classic/api\`, \`classic/sql\` — historical Postgres/Supabase implementation.
 > **New (production):** \`apps/new/src\`, \`apps/new/api\`, \`apps/new/pages\`.
-> **Shared:** \`packages/auth\`, \`packages/server\`, root \`api/*.js\` (Mongo REST + storage).
+> **Shared:** \`packages/auth\`, \`packages/server\`, and \`packages/shared\`.
+> **Runtime:** explicit server-native API routing in \`server/apiRouteDefs.js\`; no root serverless \`api/\` tree.
 
 ---
 
@@ -389,11 +377,22 @@ ${mdTable(['Route', 'Label', 'View', 'Subview'], d.routeRows)}
 
 ---
 
-## 4. \`api/\` — Vercel Serverless Endpoints
+## 4. Server-Native API Runtime
 
-Serverless handlers (Node.js, Vercel Functions). \`vercel.json\` sets \`maxDuration\` for long-running endpoints and a
-cron (\`/api/sync\` daily 06:00 UTC). During local dev, \`viteApiDev.js\` mounts these directly; \`VITE_LOCAL_API=0\`
-proxies \`/api\` to the deployed origin (\`communityhub.evolyx.in\`).
+Production API routing is explicit: \`server/index.js\` → \`server/apiRouter.js\` →
+\`server/apiRouteDefs.js\`. There is no filesystem route discovery, root serverless
+\`api/\` tree, or Vercel rewrite query state. During local dev, \`viteApiDev.js\`
+uses the same route definitions and request adapter; Vite SSR loading is used only
+for implementation hot-reload. Set \`VITE_LOCAL_API=0\` to proxy \`/api\` to the
+deployed origin instead.
+
+### server/
+
+\`\`\`
+${d.serverTree}
+\`\`\`
+
+### apps/new/api/
 
 \`\`\`
 ${d.apiTree}
@@ -401,7 +400,7 @@ ${d.apiTree}
 
 ### Endpoint index
 
-${mdTable(['Endpoint', 'Purpose'], d.apiRows)}
+${mdTable(['Public path', 'Purpose'], d.apiRows)}
 
 ---
 
@@ -412,7 +411,8 @@ ${d.scriptsTree}
 \`\`\`
 
 - \`verify-build-chunks.mjs\` — validates \`vite build\` output chunking.
-- \`verify-vercel-api.mjs\` — verifies Vercel API handler wiring.
+- \`verify-server-api.mjs\` — verifies server-native API module loading.
+- \`verify-hetzner-runtime.mjs\` — verifies every production-server import is inside the Hetzner runtime tree.
 - \`mockFinanceState.js\` — mock finance state for screenshots/tests.
 - \`capture-finance-screenshots.mjs\` — Playwright screenshot capture (see \`docs/screenshots\`).
 
@@ -458,16 +458,17 @@ ${mdTable(['File', 'Purpose'], d.topConfig.map((f) => [f, 'Repo config / entry p
   jobs under finance. Full guide: \`docs/ARCHITECTURE_NEW.md\`.
 - **State:** Classic \`classic/src/store.js\` (Postgres, archived). New \`apps/new/src/runtime/state.js\` (Mongo session). Auth in \`packages/auth\`.
   partitioned read-only domains via \`stateLoader.js\` / \`stateDomains.js\`.
-- **Data access:** New screens → domain REST (\`/api/finance\`, \`/api/property\`, \`/api/integrations\`). Classic → Supabase
-  client and/or legacy \`/api/*\` shims. Spreadsheet sync via ledger OAuth; Excel push via Microsoft Graph.
+- **Data access:** New screens → domain REST (\`/api/finance\`, \`/api/property\`, \`/api/integrations\`). Classic is archived
+  Postgres/Supabase code. Spreadsheet sync uses ledger OAuth; Excel push uses Microsoft Graph.
 - **Integrations:** Evolyx passbook OCR config + jobs live in Mongo (\`external_connections\`, \`passbook_ocr_jobs\`).
   Admin + Finance-New call \`/api/integrations/*\`; public Evolyx callback remains \`/api/passbook-webhook\`.
 - **Auth:** \`authClient.js\` + \`socialAuth.js\` (Google/Microsoft), MSAL callback (\`microsoft-auth.html\`, \`ms-callback.js\`).
 - **RBAC & access:** \`ch_ui_mode\` cookie selects the store. New: Mongo identity (\`rbac_directory\`, \`rbac_societies\`, assignments) + policy. Classic: Postgres profiles/memberships/RBAC tables. Auth JWT remains Supabase.
   UI actions use \`src/capabilities.js\`. Fallback remains \`rbac.js\` / \`rbacMatrix.js\` until Mongo is populated.
 - **Views:** lazy-activated per route (\`views/controllers.js\`), each \`views/inits/*.js\` wires view-specific init.
-- **Deployment:** Vercel (\`vercel.json\`) — SPA rewrite to \`index.html\`, \`api/*\` serverless, cron sync, immutable assets.
-  Production VPS: Hetzner long-running Node (\`server/index.js\` + Caddy + systemd + Let’s Encrypt) — see \`docs/deploy/HETZNER.md\`, \`npm run deploy:hetzner\`.
+- **Deployment:** Hetzner long-running Node (\`server/index.js\` + explicit API router + Caddy + systemd + Let’s Encrypt).
+  The deploy verifies the runtime import graph before rsync. See \`docs/deploy/HETZNER.md\`, \`docs/SERVER_NATIVE_MIGRATION.md\`,
+  and \`npm run deploy:hetzner\`.
 
 ---
 

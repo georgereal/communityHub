@@ -27,8 +27,8 @@ import {
     buildDayOrderHints,
     compareLineOrder,
     prepareImportedStatementLines,
-} from '../bankStatementOrdering.js';
-import { bankLineAmount, bankLineFingerprint, bankLineType, formatOcrRowDisplay } from '../bankStatementLineUtils.js';
+} from '../../../../packages/shared/bankStatementOrdering.js';
+import { bankLineAmount, bankLineFingerprint, bankLineType, formatOcrRowDisplay } from '../../../../packages/shared/bankStatementLineUtils.js';
 import { refreshCapabilityGates } from '../capUi.js';
 import {
     analyzePassbookJobLines,
@@ -259,7 +259,7 @@ const parseAmount = (val) => {
 
 const normalizeDesc = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-export { bankLineAmount, bankLineFingerprint, bankLineType } from '../bankStatementLineUtils.js';
+export { bankLineAmount, bankLineFingerprint, bankLineType } from '../../../../packages/shared/bankStatementLineUtils.js';
 
 export function dedupeBankImportLines(lines) {
     const existing = new Set((fnFinances().bankStatementLines || []).map(bankLineFingerprint));

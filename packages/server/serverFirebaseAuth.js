@@ -4,7 +4,7 @@
  *
  * firebase-admin is loaded lazily so Mongo session JWT verification
  * (and /api/auth-password) does not pull jwks-rsa/jose at module init.
- * package.json overrides pin jose@4 (CJS) for Vercel ERR_REQUIRE_ESM.
+ * package.json overrides pin jose@4 (CJS) to avoid firebase-admin/jwks-rsa ESM interop errors.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -57,7 +57,7 @@ function parseJsonObject(raw, label) {
             new Error(
                 `${label} is not valid service-account JSON. `
                 + 'Use FIREBASE_SERVICE_ACCOUNT_FILE=./firebase-service-account.json locally, '
-                + 'or a single-line FIREBASE_SERVICE_ACCOUNT_JSON on Vercel. '
+                + 'or a single-line FIREBASE_SERVICE_ACCOUNT_JSON in the server environment. '
                 + `Parse error: ${err?.message || err}`,
             ),
             { status: 500, cause: err },
@@ -71,8 +71,8 @@ function parseJsonObject(raw, label) {
  * 2) FIREBASE_SERVICE_ACCOUNT_BASE64 (base64 of the JSON)
  * 3) FIREBASE_SERVICE_ACCOUNT_JSON (single-line JSON string)
  *
- * On Vercel the JSON file is not deployed — leave FILE unset and use JSON/BASE64.
- * If FILE is set but missing, we fall through so JSON still works.
+ * In deployed environments prefer JSON/BASE64 unless the file is explicitly
+ * provisioned. If FILE is set but missing, we fall through so JSON still works.
  */
 function parseServiceAccount() {
     const filePath = (process.env.FIREBASE_SERVICE_ACCOUNT_FILE || '').trim();
@@ -81,11 +81,11 @@ function parseServiceAccount() {
         if (existsSync(abs)) {
             return parseJsonObject(readFileSync(abs, 'utf8'), 'FIREBASE_SERVICE_ACCOUNT_FILE');
         }
-        // Common misconfig: FILE copied to Vercel where /var/task has no JSON file.
+        // Common misconfig: FILE points at a local file that is not provisioned on the server.
         console.warn(
             `[serverFirebaseAuth] FIREBASE_SERVICE_ACCOUNT_FILE not found (${abs}). `
             + 'Falling back to FIREBASE_SERVICE_ACCOUNT_JSON / BASE64. '
-            + 'On Vercel, unset FILE and set FIREBASE_SERVICE_ACCOUNT_JSON (single-line).',
+            + 'On the server, unset FILE or provision the file and set FIREBASE_SERVICE_ACCOUNT_JSON (single-line).',
         );
     }
 
@@ -109,7 +109,7 @@ function parseServiceAccount() {
                 new Error(
                     `FIREBASE_SERVICE_ACCOUNT_FILE not found (${resolve(process.cwd(), filePath)}) `
                     + 'and FIREBASE_SERVICE_ACCOUNT_JSON / BASE64 are empty. '
-                    + 'On Vercel: remove FIREBASE_SERVICE_ACCOUNT_FILE and set FIREBASE_SERVICE_ACCOUNT_JSON '
+                    + 'In production: remove FIREBASE_SERVICE_ACCOUNT_FILE or provision it, and/or set FIREBASE_SERVICE_ACCOUNT_JSON '
                     + 'to the full service-account JSON on one line.',
                 ),
                 { status: 500 },
@@ -122,7 +122,7 @@ function parseServiceAccount() {
         throw Object.assign(
             new Error(
                 'FIREBASE_SERVICE_ACCOUNT_JSON looks truncated (multiline .env values are not supported). '
-                + 'On Vercel paste the entire JSON as a single line, or use FIREBASE_SERVICE_ACCOUNT_BASE64.',
+                + 'Paste the entire JSON as a single line, or use FIREBASE_SERVICE_ACCOUNT_BASE64.',
             ),
             { status: 500 },
         );

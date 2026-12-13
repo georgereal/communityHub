@@ -2,7 +2,8 @@
 
 Guide for building **apps/new** features. Classic (`classic/`) is archived on Postgres/Supabase; New is Mongo-backed with **domain-segregated REST**.
 
-See also: `docs/REPO_MAP.md` (structure), `AGENTS.md` (agent workflow).
+See also: `docs/REPO_MAP.md` (structure), `AGENTS.md` (agent workflow),
+`docs/SERVER_NATIVE_MIGRATION.md` (server-native runtime migration record).
 
 ---
 
@@ -12,16 +13,18 @@ Each product domain owns:
 
 | Domain | Public REST prefix | Implementation | Mongo collections (examples) |
 | --- | --- | --- | --- |
-| **Auth** | `/api/auth-session`, `/api/auth-password` | `apps/new/api/auth-rest.js` (rewrites) | sessions via cookie; password hashes on `rbac_directory` |
-| **Finance** | `/api/finance/*` | `apps/new/api/finance-rest.js` → `finance/[...path].js`, `financeMongo/` | `finance_config`, `ledger_entries`, `vouchers`, `bank_imports`, … |
-| **Property** | `/api/property/*` | `apps/new/api/property-rest.js` → `propertyMongo/` | units, vehicles, residents, slots |
-| **Integrations** | `/api/integrations/*` (+ legacy `/api/passbook-*`, `/api/oauth-*`, …) | `apps/new/api/integrations-rest.js` → `integrationsMongo/` | `external_connections`, `passbook_ocr_jobs`, `ledger_sync_*`, `user_oauth_connections` |
-| **Identity / admin** | `/api/rbac-mongo`, `/api/new/workspace-boot`, `/api/dashboard-summary` | `apps/new/api/identity-rest.js` | `rbac_*` |
-| **Activity** | `/api/activity/*` | `apps/new/api/activity-rest.js` → `activityMongo/` | `activity_audit_log` |
-| **Storage** | `/api/storage` | `classic/api/storage.js` (R2) | — |
+| **Auth** | `/api/auth-session`, `/api/auth-password` | `apps/new/api/auth-router.js` | sessions via cookie; password hashes on `rbac_directory` |
+| **Finance** | `/api/finance/*` | `apps/new/api/finance/router.js` + `financeMongo/` | `finance_config`, `ledger_entries`, `vouchers`, `bank_imports`, … |
+| **Property** | `/api/property/*` | `apps/new/api/property-router.js` → `propertyMongo/` | units, vehicles, residents, slots |
+| **Integrations** | `/api/integrations/*` (+ legacy `/api/passbook-*`, `/api/oauth-*`, …) | `apps/new/api/integrations-router.js` → `integrationsMongo/` | `external_connections`, `passbook_ocr_jobs`, `ledger_sync_*`, `user_oauth_connections` |
+| **Identity / admin** | `/api/rbac-mongo`, `/api/new/workspace-boot`, `/api/dashboard-summary` | `apps/new/api/identity-router.js` | `rbac_*` |
+| **Activity** | `/api/activity/*` | `apps/new/api/activity-router.js` → `activityMongo/` | `activity_audit_log` |
+| **Storage** | `/api/storage` | `apps/new/api/storage.js` (R2) | — |
 | **Passbook webhook** | `POST /api/passbook-webhook` | `apps/new/api/passbook-webhook.js` | same passbook jobs store |
 
-**Vercel Hobby:** root `api/*.js` counts as serverless functions (max **12**). Deploy only the eight domain entry files above; keep public URLs via `vercel.json` rewrites.
+**Runtime:** production and Vite dev use the explicit server-native route table in
+`server/apiRouteDefs.js`. There are no root `api/*.js` serverless shims, no
+filesystem route discovery, and no Vercel rewrite query parameters.
 
 **Rules**
 
@@ -30,7 +33,8 @@ Each product domain owns:
 2. **Do not add** Evolyx / OAuth-provider / webhook config under `/api/finance/...`.
 3. **Cross-domain use is allowed** (Finance UI → Integrations API). Crossing stores is not: Finance ledger stays in finance collections; integration secrets stay in `external_connections`.
 4. **Auth:** social = Firebase ID tokens; email/password = Mongo session JWT. Prefer `requireApartmentPermission` / `requireAnyApartmentPermission` from `packages/server/serverAuth.js`. See [FIREBASE_AUTH.md](./FIREBASE_AUTH.md).
-5. **Do not add new root `api/*.js` files** without consolidating or upgrading off Hobby — prefer a rewrite into an existing `*-rest.js`.
+5. **Do not add root `api/*.js` files.** Add new endpoints to the owning domain module and declare them explicitly in `server/apiRouteDefs.js` when a new public exact path or prefix is required.
+
 ---
 
 ## 2. REST shape (Property / Integrations pattern)
@@ -81,9 +85,9 @@ Backfill: `npm run migrate:logs-mongo` (prefers `*_temp`). GET `/api/activity/ev
 **Public callback (external provider):** `POST /api/passbook-webhook?job_id=&token=`  
 Kept outside `/api/integrations/*` so tunnel URLs and Evolyx config stay stable. Implementation is still Mongo in `integrationsMongo`.
 
-### Legacy shims (compat)
+### Legacy exact aliases
 
-`/api/external-connections`, `/api/passbook-parse`, `/api/passbook-jobs` rewrite into `integrations-rest` (same Mongo stores). **New UI must call `/api/integrations/...`.** Classic may keep legacy paths until migrated.
+`/api/external-connections`, `/api/passbook-parse`, `/api/passbook-jobs` are explicit legacy aliases in `server/apiRouteDefs.js` (same Mongo stores). **New UI must call `/api/integrations/...`.** Classic may keep legacy paths until migrated.
 
 ---
 
@@ -91,7 +95,8 @@ Kept outside `/api/integrations/*` so tunnel URLs and Evolyx config stay stable.
 
 ```
 apps/new/api/
-  {domain}-rest.js          # Vercel entry + path router (one warm isolate)
+  {domain}-router.js        # domain path router
+  finance/router.js         # finance domain router
   {domain}Mongo/
     http.js                 # auth + logging wrapper
     errors.js
@@ -100,14 +105,17 @@ apps/new/api/
     routes/                 # one file per resource or sub-resource
 ```
 
-Root `api/{domain}-rest.js` is a **shim** (`scripts/write-api-shims.mjs`) re-exporting `apps/new/api/...`.
+`packages/shared/` holds pure isomorphic helpers imported by both browser code and
+Node API code. Server-side modules must not import implementation files from
+`classic/src` or `apps/new/src`; move shared logic here instead of depending on
+frontend source trees that are not part of the Hetzner runtime layout.
 
 Wire new domains in:
 
-1. `scripts/write-api-shims.mjs`
-2. `vercel.json` rewrite: `/api/{domain}/:path*` → `/api/{domain}-rest?__{domain}Path=:path*`
-3. `viteApiDev.js` (`resolveApiModule` + `__{domain}Path`)
-4. `vercel.json` `functions` maxDuration if needed
+1. Add the domain implementation under `apps/new/api/`.
+2. Add exact paths or prefixes to `server/apiRouteDefs.js` and a static import in `server/apiRouter.js`.
+3. Verify with `npm run verify:server-api` and `npm run verify:hetzner-runtime`.
+4. Document routes here and regenerate `docs/REPO_MAP.md`.
 
 ---
 
@@ -141,7 +149,7 @@ Wire new domains in:
 ## 5. When adding a new domain
 
 1. Name the domain by **business capability** (not by UI page).
-2. Add `{domain}Mongo/` + `{domain}-rest.js` following Property/Integrations.
+2. Add `{domain}Mongo/` + `{domain}-router.js` following Property/Integrations.
 3. Document routes in this file and regenerate `docs/REPO_MAP.md`.
 4. Do not grow `finance-mongo-mutations.js` with unrelated providers/webhooks.
 5. Ship a **`scripts/migrate-{domain}-to-mongo.mjs`** (upsert, `--dry-run`, optional `--apartment`) and an npm script. Do not backfill from Supabase inside a user request.
@@ -201,7 +209,7 @@ Admin **Activity** (`/admin/activity`) lists society audit events (`/api/activit
 | `/api/finance/evolyx` or `/api/finance/integrations` | `/api/integrations/...` |
 | Action RPC `POST { action: 'saveConnection' }` for New | REST verbs + paths |
 | Storing API keys in `finance_config` | `external_connections` |
-| Nested Vercel functions under `api/integrations/**` each as separate isolates | Single `integrations-rest.js` rewrite (connection pooling) |
+| Serverless/Vercel filesystem routing or rewrite-state query params | Explicit entries in `server/apiRouteDefs.js` and normal URL-derived paths |
 | Classic `apartment_external_connections` as New source of truth | Mongo `external_connections` |
 
 ---

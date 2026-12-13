@@ -1,5 +1,5 @@
 /**
- * Shared request helpers for Vercel serverless functions (Node.js runtime).
+ * Shared request helpers for Node API handlers.
  */
 
 export function getQueryParam(req, name) {
@@ -13,6 +13,17 @@ export function getQueryParam(req, name) {
         return new URL(path).searchParams.get(name);
     } catch {
         return null;
+    }
+}
+
+export function pathPartsAfterPrefix(req, prefix) {
+    try {
+        const rawUrl = req.url || '';
+        const url = new URL(rawUrl.startsWith('http') ? rawUrl : `http://local${rawUrl}`);
+        if (!url.pathname.startsWith(prefix)) return [];
+        return url.pathname.slice(prefix.length).split('/').filter(Boolean);
+    } catch {
+        return [];
     }
 }
 

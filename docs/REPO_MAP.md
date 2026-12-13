@@ -1,10 +1,10 @@
 # CommunityHub / ApartmentMaintenance — Repository Map
 
-> **Project:** ApartmentMaintenance (CommunityHub) — two apps, one Vercel project.
-> **Shared (platform):** thin `api/*.js` re-exports for Vercel, plus `packages/auth` and `packages/server`.
-> **Classic (archived):** `classic/src`, `classic/api`, `classic/sql` — not deployed on Vercel.
+> **Project:** ApartmentMaintenance (CommunityHub) — Vite frontend MPAs plus a long-running Node API server.
+> **Classic (archived):** `classic/src`, `classic/api`, `classic/sql` — historical Postgres/Supabase implementation.
 > **New (production):** `apps/new/src`, `apps/new/api`, `apps/new/pages`.
-> **Shared:** `packages/auth`, `packages/server`, root `api/*.js` (Mongo REST + storage).
+> **Shared:** `packages/auth`, `packages/server`, and `packages/shared`.
+> **Runtime:** explicit server-native API routing in `server/apiRouteDefs.js`; no root serverless `api/` tree.
 
 ---
 
@@ -17,16 +17,6 @@
 ├── .github
 │   └── workflows
 │       └── repo-map-check.yml
-├── api
-│   ├── activity-rest.js
-│   ├── auth-rest.js
-│   ├── bill-parse-webhook.js
-│   ├── finance-rest.js
-│   ├── identity-rest.js
-│   ├── integrations-rest.js
-│   ├── passbook-webhook.js
-│   ├── property-rest.js
-│   └── storage.js
 ├── apps
 │   └── new
 │       ├── api
@@ -39,7 +29,7 @@
 │       │   │   ├── indexes.js
 │       │   │   └── permissions.js
 │       │   ├── finance
-│       │   │   └── [...path].js
+│       │   │   └── router.js
 │       │   ├── financeMongo
 │       │   │   ├── services
 │       │   │   │   ├── ledgerBalances.js
@@ -113,25 +103,23 @@
 │       │   ├── rbacMongo
 │       │   │   ├── defaults.js
 │       │   │   └── service.js
-│       │   ├── activity-rest.js
-│       │   ├── auth-rest.js
+│       │   ├── activity-router.js
+│       │   ├── auth-router.js
 │       │   ├── bill-parse-webhook.js
 │       │   ├── dashboard-summary.js
-│       │   ├── evolyxConnection.js
 │       │   ├── external-connections.js
 │       │   ├── external-proxy.js
 │       │   ├── finance-mongo-mutations.js
 │       │   ├── finance-mongo-reports.js
 │       │   ├── finance-mongo.js
-│       │   ├── finance-rest.js
-│       │   ├── identity-rest.js
-│       │   ├── integrations-rest.js
+│       │   ├── identity-router.js
+│       │   ├── integrations-router.js
 │       │   ├── passbook-jobs.js
 │       │   ├── passbook-parse.js
 │       │   ├── passbook-webhook.js
-│       │   ├── passbookJobsStore.js
-│       │   ├── property-rest.js
+│       │   ├── property-router.js
 │       │   ├── rbac-mongo.js
+│       │   ├── storage.js
 │       │   └── workspace-boot.js
 │       ├── pages
 │       │   ├── admin
@@ -339,8 +327,6 @@
 │           ├── authClient.js
 │           ├── authRedirect.js
 │           ├── bankClassificationRules.js
-│           ├── bankStatementLineUtils.js
-│           ├── bankStatementOrdering.js
 │           ├── blockFilter.js
 │           ├── bulkCollectionImport.js
 │           ├── bulkInvoiceImport.js
@@ -386,7 +372,6 @@
 │   │   ├── rpc.js
 │   │   ├── state.js
 │   │   ├── stateDomains.js
-│   │   ├── storage.js
 │   │   ├── sync.js
 │   │   └── workspace-boot.js
 │   ├── sql
@@ -454,8 +439,6 @@
 │   │   ├── authUserKind.js
 │   │   ├── bankClassificationRules.js
 │   │   ├── bankReconciliation.js
-│   │   ├── bankStatementLineUtils.js
-│   │   ├── bankStatementOrdering.js
 │   │   ├── billingBatches.js
 │   │   ├── billingGroups.js
 │   │   ├── billingHeads.js
@@ -657,7 +640,8 @@
 │   ├── ORACLE_ARM_DEPLOY.md
 │   ├── PATTERNS.md
 │   ├── PHASED_REQUIREMENTS.md
-│   └── REPO_MAP.md
+│   ├── REPO_MAP.md
+│   └── SERVER_NATIVE_MIGRATION.md
 ├── packages
 │   ├── auth
 │   │   ├── authClient.js
@@ -666,21 +650,24 @@
 │   │   ├── oauthMarkers.js
 │   │   ├── oauthRedirect.js
 │   │   └── server.js
-│   └── server
-│       ├── appSessionJwt.js
-│       ├── auth-password.js
-│       ├── auth-session.js
-│       ├── ids.js
-│       ├── mongoClient.js
-│       ├── mongoLog.js
-│       ├── mongoPasswordAuth.js
-│       ├── oauth-microsoft.js
-│       ├── oauth-service.js
-│       ├── r2Storage.js
-│       ├── serverAuth.js
-│       ├── serverFirebaseAuth.js
-│       ├── uiMode.js
-│       └── vercelRequest.js
+│   ├── server
+│   │   ├── appSessionJwt.js
+│   │   ├── auth-password.js
+│   │   ├── auth-session.js
+│   │   ├── httpRequest.js
+│   │   ├── ids.js
+│   │   ├── mongoClient.js
+│   │   ├── mongoLog.js
+│   │   ├── mongoPasswordAuth.js
+│   │   ├── oauth-microsoft.js
+│   │   ├── oauth-service.js
+│   │   ├── r2Storage.js
+│   │   ├── serverAuth.js
+│   │   ├── serverFirebaseAuth.js
+│   │   └── uiMode.js
+│   └── shared
+│       ├── bankStatementLineUtils.js
+│       └── bankStatementOrdering.js
 ├── public
 │   ├── favicon.svg
 │   ├── finance-reports-preview.html
@@ -697,6 +684,7 @@
 │   ├── utilities
 │   │   └── generate-repo-map.js
 │   ├── apply-office-manager-finance-rbac.mjs
+│   ├── backfill-nobroker-late-charges.mjs
 │   ├── capture-finance-screenshots.mjs
 │   ├── check-import-boundary.mjs
 │   ├── consolidate-vendors-mongo.mjs
@@ -710,13 +698,16 @@
 │   ├── mockFinanceState.js
 │   ├── remodel-finance-mongo.mjs
 │   ├── verify-build-chunks.mjs
-│   ├── verify-vercel-api.mjs
-│   └── write-api-shims.mjs
+│   ├── verify-hetzner-runtime.mjs
+│   └── verify-server-api.mjs
 ├── server
+│   ├── apiRouteDefs.js
+│   ├── apiRouter.js
+│   ├── apiRouterCore.js
+│   ├── httpUtils.js
 │   ├── index.js
 │   ├── loadEnv.js
-│   ├── staticRoutes.js
-│   └── vercelStyleApi.js
+│   └── staticRoutes.js
 ├── .cursorrules
 ├── .env.example
 ├── .gitignore
@@ -724,14 +715,13 @@
 ├── firebase-service-account.json
 ├── package-lock.json
 ├── package.json
-├── vercel.json
 ├── vite.config.js
 ├── viteApiDev.js
 └── viteAppLayout.js
 
 ```
 
-**Scale:** ~366 JavaScript modules, ~17 CSS files, ~46 HTML entry pages.
+**Scale:** ~371 JavaScript modules, ~17 CSS files, ~46 HTML entry pages.
 
 ---
 
@@ -750,7 +740,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── rpc.js
 │   ├── state.js
 │   ├── stateDomains.js
-│   ├── storage.js
 │   ├── sync.js
 │   └── workspace-boot.js
 ├── sql
@@ -818,8 +807,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── authUserKind.js
 │   ├── bankClassificationRules.js
 │   ├── bankReconciliation.js
-│   ├── bankStatementLineUtils.js
-│   ├── bankStatementOrdering.js
 │   ├── billingBatches.js
 │   ├── billingGroups.js
 │   ├── billingHeads.js
@@ -940,7 +927,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   ├── indexes.js
     │   │   └── permissions.js
     │   ├── finance
-    │   │   └── [...path].js
+    │   │   └── router.js
     │   ├── financeMongo
     │   │   ├── services
     │   │   │   ├── ledgerBalances.js
@@ -1014,25 +1001,23 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   ├── rbacMongo
     │   │   ├── defaults.js
     │   │   └── service.js
-    │   ├── activity-rest.js
-    │   ├── auth-rest.js
+    │   ├── activity-router.js
+    │   ├── auth-router.js
     │   ├── bill-parse-webhook.js
     │   ├── dashboard-summary.js
-    │   ├── evolyxConnection.js
     │   ├── external-connections.js
     │   ├── external-proxy.js
     │   ├── finance-mongo-mutations.js
     │   ├── finance-mongo-reports.js
     │   ├── finance-mongo.js
-    │   ├── finance-rest.js
-    │   ├── identity-rest.js
-    │   ├── integrations-rest.js
+    │   ├── identity-router.js
+    │   ├── integrations-router.js
     │   ├── passbook-jobs.js
     │   ├── passbook-parse.js
     │   ├── passbook-webhook.js
-    │   ├── passbookJobsStore.js
-    │   ├── property-rest.js
+    │   ├── property-router.js
     │   ├── rbac-mongo.js
+    │   ├── storage.js
     │   └── workspace-boot.js
     ├── pages
     │   ├── admin
@@ -1240,8 +1225,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         ├── authClient.js
         ├── authRedirect.js
         ├── bankClassificationRules.js
-        ├── bankStatementLineUtils.js
-        ├── bankStatementOrdering.js
         ├── blockFilter.js
         ├── bulkCollectionImport.js
         ├── bulkInvoiceImport.js
@@ -1288,21 +1271,24 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── oauthMarkers.js
 │   ├── oauthRedirect.js
 │   └── server.js
-└── server
-    ├── appSessionJwt.js
-    ├── auth-password.js
-    ├── auth-session.js
-    ├── ids.js
-    ├── mongoClient.js
-    ├── mongoLog.js
-    ├── mongoPasswordAuth.js
-    ├── oauth-microsoft.js
-    ├── oauth-service.js
-    ├── r2Storage.js
-    ├── serverAuth.js
-    ├── serverFirebaseAuth.js
-    ├── uiMode.js
-    └── vercelRequest.js
+├── server
+│   ├── appSessionJwt.js
+│   ├── auth-password.js
+│   ├── auth-session.js
+│   ├── httpRequest.js
+│   ├── ids.js
+│   ├── mongoClient.js
+│   ├── mongoLog.js
+│   ├── mongoPasswordAuth.js
+│   ├── oauth-microsoft.js
+│   ├── oauth-service.js
+│   ├── r2Storage.js
+│   ├── serverAuth.js
+│   ├── serverFirebaseAuth.js
+│   └── uiMode.js
+└── shared
+    ├── bankStatementLineUtils.js
+    └── bankStatementOrdering.js
 
 ```
 
@@ -1322,8 +1308,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/authUserKind.js | classic/auth User Kind |
 | classic/bankClassificationRules.js | Bank statement classification rules |
 | classic/bankReconciliation.js | Bank reconciliation UI |
-| classic/bankStatementLineUtils.js | Bank statement line utilities |
-| classic/bankStatementOrdering.js | Bank statement line ordering |
 | classic/billingBatches.js | Billing batch history |
 | classic/billingGroups.js | Billing groups & group units |
 | classic/billingHeads.js | Maintenance charge heads |
@@ -1437,8 +1421,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | apps/new/authClient.js | Auth client & session handling |
 | apps/new/authRedirect.js | new/auth Redirect |
 | apps/new/bankClassificationRules.js | Bank statement classification rules |
-| apps/new/bankStatementLineUtils.js | Bank statement line utilities |
-| apps/new/bankStatementOrdering.js | Bank statement line ordering |
 | apps/new/blockFilter.js | Block filter helper |
 | apps/new/bulkCollectionImport.js | Bulk collection import |
 | apps/new/bulkInvoiceImport.js | Bulk invoice import |
@@ -1556,38 +1538,154 @@ and an optional `subview`.
 
 ---
 
-## 4. `api/` — Vercel Serverless Endpoints
+## 4. Server-Native API Runtime
 
-Serverless handlers (Node.js, Vercel Functions). `vercel.json` sets `maxDuration` for long-running endpoints and a
-cron (`/api/sync` daily 06:00 UTC). During local dev, `viteApiDev.js` mounts these directly; `VITE_LOCAL_API=0`
-proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
+Production API routing is explicit: `server/index.js` → `server/apiRouter.js` →
+`server/apiRouteDefs.js`. There is no filesystem route discovery, root serverless
+`api/` tree, or Vercel rewrite query state. During local dev, `viteApiDev.js`
+uses the same route definitions and request adapter; Vite SSR loading is used only
+for implementation hot-reload. Set `VITE_LOCAL_API=0` to proxy `/api` to the
+deployed origin instead.
+
+### server/
 
 ```
-├── activity-rest.js
-├── auth-rest.js
+├── apiRouteDefs.js
+├── apiRouter.js
+├── apiRouterCore.js
+├── httpUtils.js
+├── index.js
+├── loadEnv.js
+└── staticRoutes.js
+
+```
+
+### apps/new/api/
+
+```
+├── activityMongo
+│   ├── routes
+│   │   └── events.js
+│   ├── activityStore.js
+│   ├── errors.js
+│   ├── http.js
+│   ├── indexes.js
+│   └── permissions.js
+├── finance
+│   └── router.js
+├── financeMongo
+│   ├── services
+│   │   ├── ledgerBalances.js
+│   │   ├── ledgerList.js
+│   │   ├── ledgerMutations.js
+│   │   └── ledgerReads.js
+│   ├── validation
+│   │   └── ledger.js
+│   ├── errors.js
+│   ├── index.js
+│   ├── indexes.js
+│   ├── money.js
+│   └── permissions.js
+├── integrationsMongo
+│   ├── routes
+│   │   ├── billparse
+│   │   │   └── jobs.js
+│   │   ├── passbook
+│   │   │   ├── jobs
+│   │   │   │   └── [id]
+│   │   │   │       └── imported.js
+│   │   │   └── jobs.js
+│   │   ├── spreadsheet
+│   │   │   ├── boot.js
+│   │   │   ├── oauth-apps.js
+│   │   │   ├── oauth-connections.js
+│   │   │   ├── runs.js
+│   │   │   └── settings.js
+│   │   └── connections.js
+│   ├── billParseJobsStore.js
+│   ├── billParseService.js
+│   ├── connectionsStore.js
+│   ├── errors.js
+│   ├── evolyxWorkflow.js
+│   ├── http.js
+│   ├── indexes.js
+│   ├── passbookJobsStore.js
+│   ├── passbookMap.js
+│   ├── passbookService.js
+│   ├── permissions.js
+│   └── spreadsheetStore.js
+├── propertyMongo
+│   ├── routes
+│   │   ├── residents
+│   │   │   ├── [id].js
+│   │   │   └── import.js
+│   │   ├── slots
+│   │   │   ├── [id]
+│   │   │   │   ├── assign.js
+│   │   │   │   └── release.js
+│   │   │   └── [id].js
+│   │   ├── units
+│   │   │   ├── [id].js
+│   │   │   ├── import.js
+│   │   │   └── parking-limits.js
+│   │   ├── vehicles
+│   │   │   ├── [id].js
+│   │   │   └── import.js
+│   │   ├── residents.js
+│   │   ├── slots.js
+│   │   ├── state.js
+│   │   ├── units.js
+│   │   └── vehicles.js
+│   ├── audit.js
+│   ├── errors.js
+│   ├── http.js
+│   ├── models.js
+│   ├── mongoose.js
+│   ├── permissions.js
+│   └── service.js
+├── rbacMongo
+│   ├── defaults.js
+│   └── service.js
+├── activity-router.js
+├── auth-router.js
 ├── bill-parse-webhook.js
-├── finance-rest.js
-├── identity-rest.js
-├── integrations-rest.js
+├── dashboard-summary.js
+├── external-connections.js
+├── external-proxy.js
+├── finance-mongo-mutations.js
+├── finance-mongo-reports.js
+├── finance-mongo.js
+├── identity-router.js
+├── integrations-router.js
+├── passbook-jobs.js
+├── passbook-parse.js
 ├── passbook-webhook.js
-├── property-rest.js
-└── storage.js
+├── property-router.js
+├── rbac-mongo.js
+├── storage.js
+└── workspace-boot.js
 
 ```
 
 ### Endpoint index
 
-| Endpoint | Purpose |
+| Public path | Purpose |
 | --- | --- |
-| activity-rest.js | Activity audit REST entry |
-| auth-rest.js | Auth domain (session cookie + Mongo password) |
-| bill-parse-webhook.js | Serverless endpoint |
-| finance-rest.js | Finance-New REST entry |
-| identity-rest.js | Identity/admin (RBAC, workspace boot, dashboard) |
-| integrations-rest.js | Integrations REST entry (connections + passbook + legacy OAuth) |
-| passbook-webhook.js | Passbook webhook (public, Mongo) |
-| property-rest.js | Property-New REST entry |
-| storage.js | File storage |
+| /api/passbook-webhook | Passbook OCR callback webhook (public, token validated) |
+| /api/bill-parse-webhook | Bill parsing OCR callback webhook (public, token validated) |
+| /api/storage | File storage upload/download/signing (R2/S3-compatible) |
+| /api/external-connections | Legacy exact alias for external provider connections |
+| /api/passbook-jobs | Legacy exact alias for passbook OCR jobs |
+| /api/passbook-parse | Legacy exact alias for passbook parse submission |
+| /api/external-proxy | Legacy exact alias for authenticated external proxy |
+| /api/oauth-microsoft | Microsoft OAuth token exchange/store |
+| /api/oauth-service | OAuth service-account/domain validation helper |
+| /api/auth-session, /api/auth-password, /api/auth/* | Auth domain (session cookie + Mongo password login) |
+| /api/rbac-mongo, /api/dashboard-summary, /api/workspace-boot, /api/new/workspace-boot, /api/identity/* | Identity/admin domain (RBAC, workspace boot, dashboard summary) |
+| /api/finance/* | Finance domain REST router |
+| /api/property/* | Property domain REST router |
+| /api/integrations/* | Integrations domain REST router |
+| /api/activity/* | Activity audit domain REST router |
 
 ---
 
@@ -1605,6 +1703,7 @@ proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
 ├── utilities
 │   └── generate-repo-map.js
 ├── apply-office-manager-finance-rbac.mjs
+├── backfill-nobroker-late-charges.mjs
 ├── capture-finance-screenshots.mjs
 ├── check-import-boundary.mjs
 ├── consolidate-vendors-mongo.mjs
@@ -1618,13 +1717,14 @@ proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
 ├── mockFinanceState.js
 ├── remodel-finance-mongo.mjs
 ├── verify-build-chunks.mjs
-├── verify-vercel-api.mjs
-└── write-api-shims.mjs
+├── verify-hetzner-runtime.mjs
+└── verify-server-api.mjs
 
 ```
 
 - `verify-build-chunks.mjs` — validates `vite build` output chunking.
-- `verify-vercel-api.mjs` — verifies Vercel API handler wiring.
+- `verify-server-api.mjs` — verifies server-native API module loading.
+- `verify-hetzner-runtime.mjs` — verifies every production-server import is inside the Hetzner runtime tree.
 - `mockFinanceState.js` — mock finance state for screenshots/tests.
 - `capture-finance-screenshots.mjs` — Playwright screenshot capture (see `docs/screenshots`).
 
@@ -1718,7 +1818,8 @@ proxies `/api` to the deployed origin (`communityhub.evolyx.in`).
 ├── ORACLE_ARM_DEPLOY.md
 ├── PATTERNS.md
 ├── PHASED_REQUIREMENTS.md
-└── REPO_MAP.md
+├── REPO_MAP.md
+└── SERVER_NATIVE_MIGRATION.md
 
 ```
 
@@ -1754,7 +1855,6 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 | AGENTS.md | Repo config / entry point |
 | firebase-service-account.json | Repo config / entry point |
 | package.json | Repo config / entry point |
-| vercel.json | Repo config / entry point |
 | vite.config.js | Repo config / entry point |
 | viteApiDev.js | Repo config / entry point |
 | viteAppLayout.js | Repo config / entry point |
@@ -1768,16 +1868,17 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
   jobs under finance. Full guide: `docs/ARCHITECTURE_NEW.md`.
 - **State:** Classic `classic/src/store.js` (Postgres, archived). New `apps/new/src/runtime/state.js` (Mongo session). Auth in `packages/auth`.
   partitioned read-only domains via `stateLoader.js` / `stateDomains.js`.
-- **Data access:** New screens → domain REST (`/api/finance`, `/api/property`, `/api/integrations`). Classic → Supabase
-  client and/or legacy `/api/*` shims. Spreadsheet sync via ledger OAuth; Excel push via Microsoft Graph.
+- **Data access:** New screens → domain REST (`/api/finance`, `/api/property`, `/api/integrations`). Classic is archived
+  Postgres/Supabase code. Spreadsheet sync uses ledger OAuth; Excel push uses Microsoft Graph.
 - **Integrations:** Evolyx passbook OCR config + jobs live in Mongo (`external_connections`, `passbook_ocr_jobs`).
   Admin + Finance-New call `/api/integrations/*`; public Evolyx callback remains `/api/passbook-webhook`.
 - **Auth:** `authClient.js` + `socialAuth.js` (Google/Microsoft), MSAL callback (`microsoft-auth.html`, `ms-callback.js`).
 - **RBAC & access:** `ch_ui_mode` cookie selects the store. New: Mongo identity (`rbac_directory`, `rbac_societies`, assignments) + policy. Classic: Postgres profiles/memberships/RBAC tables. Auth JWT remains Supabase.
   UI actions use `src/capabilities.js`. Fallback remains `rbac.js` / `rbacMatrix.js` until Mongo is populated.
 - **Views:** lazy-activated per route (`views/controllers.js`), each `views/inits/*.js` wires view-specific init.
-- **Deployment:** Vercel (`vercel.json`) — SPA rewrite to `index.html`, `api/*` serverless, cron sync, immutable assets.
-  Production VPS: Hetzner long-running Node (`server/index.js` + Caddy + systemd + Let’s Encrypt) — see `docs/deploy/HETZNER.md`, `npm run deploy:hetzner`.
+- **Deployment:** Hetzner long-running Node (`server/index.js` + explicit API router + Caddy + systemd + Let’s Encrypt).
+  The deploy verifies the runtime import graph before rsync. See `docs/deploy/HETZNER.md`, `docs/SERVER_NATIVE_MIGRATION.md`,
+  and `npm run deploy:hetzner`.
 
 ---
 
@@ -1791,7 +1892,6 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 - `npm run start` → `node server/index.js`
 - `npm run deploy:hetzner` → `bash scripts/deploy/deploy-hetzner.sh`
 - `npm run bootstrap:hetzner` → `bash scripts/deploy/bootstrap-hetzner.sh`
-- `npm run verify:vercel-api` → `node scripts/verify-vercel-api.mjs`
 - `npm run migrate:finance-mongo` → `node scripts/migrate-finance-to-mongo.mjs`
 - `npm run migrate:finance-mongo-remodel` → `node scripts/remodel-finance-mongo.mjs`
 - `npm run migrate:property-mongo` → `node scripts/migrate-property-to-mongo.mjs`
@@ -1800,12 +1900,15 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 - `npm run migrate:logs-mongo` → `node scripts/migrate-logs-to-mongo.mjs`
 - `npm run migrate:integrations-mongo` → `node scripts/migrate-integrations-to-mongo.mjs`
 - `npm run migrate:ledger-sync-mongo` → `node scripts/migrate-ledger-sync-to-mongo.mjs`
+- `npm run backfill:nobroker-late-charges` → `node scripts/backfill-nobroker-late-charges.mjs`
 - `npm run apply:office-manager-rbac` → `node scripts/apply-office-manager-finance-rbac.mjs`
 - `npm run consolidate:vendors-mongo` → `node scripts/consolidate-vendors-mongo.mjs`
 - `npm run generate-repo-map` → `node scripts/utilities/generate-repo-map.js`
 - `npm run check:import-boundary` → `node scripts/check-import-boundary.mjs`
 - `npm run setup:hooks` → `node scripts/git-hooks/install-hooks.js`
+- `npm run verify:server-api` → `node scripts/verify-server-api.mjs`
+- `npm run verify:hetzner-runtime` → `node scripts/verify-hetzner-runtime.mjs`
 
 ---
 
-*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-12-11.*
+*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-12-13.*
