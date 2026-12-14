@@ -8,7 +8,6 @@ import { bindFinanceNewWindow } from './windowBridge.js';
  * Bills & receipts — supporting vouchers with R2 attachments, linked to ledger lines.
  * Cash spends link 1→many to a Petty Cash / cash-float funding ledger line.
  */
-import ExcelJS from 'exceljs';
 import { portalState } from '../store.js';
 import { logActivity } from '../activityAudit.js';
 import {
@@ -881,7 +880,9 @@ const renderFdocListChrome = () => {
 
 const wireFdocInfiniteScroll = () => {
   const sentinel = document.getElementById('fn-fdoc-scroll-sentinel');
-  if (!sentinel || scrollObserver) return;
+  if (!sentinel) return;
+  // Finance shell: re-target per mount — the previous sentinel died with the fragment.
+  scrollObserver?.disconnect();
   scrollObserver = new IntersectionObserver((entries) => {
     if (!entries.some((e) => e.isIntersecting)) return;
     if (listState.mode !== 'forward' || !listState.hasMore || listState.loading) return;
@@ -2154,6 +2155,7 @@ const sheetDefaultKind = (ws, fallback = 'OUT') => {
 };
 
 export async function parseFinanceDocumentsExcel(file) {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await file.arrayBuffer());
   if (!wb.worksheets?.length) throw new Error('No worksheet found.');
@@ -2180,6 +2182,7 @@ export async function parseFinanceDocumentsExcel(file) {
 }
 
 export async function downloadFinanceDocumentsTemplate() {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
 
   const styleHeader = (ws) => {
@@ -3577,12 +3580,6 @@ const paintFinanceDocumentsTable = () => {
         : '<i class="fa-regular fa-wallet" aria-hidden="true"></i>';
       cashFloatBtn = `<button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.edit" data-fdoc-cash-float="${esc(d.id)}" data-txn="${esc(linkedTxn.id)}" title="${floatTitle}" aria-label="Cash float">${floatIcon}</button>`;
     }
-    const delBtn = manage && canDeleteFinanceDocs()
-      ? `<button type="button" class="btn btn-outline btn--small btn--icon btn--danger" data-cap="accounts.delete" data-fdoc-del="${esc(d.id)}" title="Delete" aria-label="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>`
-      : '';
-    const editBtn = manage
-      ? `<button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.docs_manage" data-fdoc-edit="${esc(d.id)}" title="Edit" aria-label="Edit"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>`
-      : '';
     const pay = paymentInfo(d);
     const payClass = pay.mode === 'cash'
       ? 'fdoc-pay fdoc-pay--cash'
@@ -3606,6 +3603,19 @@ const paintFinanceDocumentsTable = () => {
             : linkedWallet === 'BANK' ? 'Bank'
               : linkedWallet === 'CASH' ? 'Cash'
                 : '—';
+    const menuItems = [];
+    menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-cap="accounts.docs_manage" data-fdoc-attach="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Attach file or photo</button>`);
+    if (cashFloatBtn) {
+      menuItems.push(cashFloatBtn
+        .replace('class="btn btn-outline btn--small btn--icon"', 'class="fdoc-attach-menu__item"')
+        .replace(/(<i class="fa-(?:regular|solid) fa-wallet" aria-hidden="true"><\/i>)/, '$1 Cash float'));
+    }
+    if (manage) {
+      menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-cap="accounts.docs_manage" data-fdoc-edit="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button>`);
+    }
+    if (manage && canDeleteFinanceDocs()) {
+      menuItems.push(`<button type="button" class="fdoc-attach-menu__item fdoc-attach-menu__item--danger" data-cap="accounts.delete" data-fdoc-del="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Delete</button>`);
+    }
     return `<tr class="fdoc-row fdoc-row--clickable" data-doc-id="${esc(d.id)}" data-doc-kind="${isIncome ? 'IN' : 'OUT'}" title="Click row to view details">
       <td class="fdoc-check-col"${staffOnly ? ' hidden' : ''} data-cap="accounts.docs_manage">
         <input type="checkbox" class="fdoc-row-check" value="${esc(d.id)}" aria-label="Select bill" ${staffOnly ? 'disabled' : ''} />
@@ -3613,9 +3623,9 @@ const paintFinanceDocumentsTable = () => {
       <td class="fdoc-cell-open">${esc(date)}</td>
       <td class="fdoc-cell-open">${isIncome ? 'Income' : 'Expense'}</td>
       <td class="fdoc-cat-col">${renderFdocClassifyCell(d, isIncome)}</td>
-      <td class="fdoc-cell-open">${esc(formatVendorParticulars(d.vendor_name, d.description))}</td>
-      <td class="fdoc-cell-open"><span class="${payClass}">${esc(pay.label)}</span></td>
-      <td class="fdoc-cell-open"><span class="fdoc-pay">${esc(walletLabel)}</span></td>
+      <td class="fdoc-cell-open fdoc-cell--particulars">${esc(formatVendorParticulars(d.vendor_name, d.description))}</td>
+      <td class="fdoc-cell-open fdoc-cell--payment"><span class="${payClass}">${esc(pay.label)}</span></td>
+      <td class="fdoc-cell-open fdoc-cell--wallet"><span class="fdoc-pay">${esc(walletLabel)}</span></td>
       <td class="cash-float-amt fdoc-cell-open">${formatMoney(d.amount)}</td>
       <td class="fdoc-status-cell">
         ${linkLabel}
@@ -3624,11 +3634,9 @@ const paintFinanceDocumentsTable = () => {
       <td class="fdoc-attach-col">${attachCell}</td>
       <td class="fdoc-actions">
         ${linkBtn}
-        ${cashFloatBtn}
         <button type="button" class="btn btn-outline btn--small btn--icon" data-fdoc-view="${esc(d.id)}" title="View details" aria-label="View details"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
-        <button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.docs_manage" data-fdoc-attach="${esc(d.id)}" title="Attach file or photo" aria-label="Attach file or photo"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>
-        ${editBtn}
-        ${delBtn}
+        ${menuItems.length ? `<button type="button" class="btn btn-outline btn--small btn--icon" data-fdoc-menu-toggle="${esc(d.id)}" title="More actions" aria-label="More actions" aria-haspopup="menu"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+        <div class="fdoc-attach-menu fdoc-row-menu" hidden role="menu">${menuItems.join('')}</div>` : ''}
       </td>
     </tr>`;
   }).join('');
@@ -4191,7 +4199,45 @@ export function initFinanceDocumentsPage() {
     });
   });
 
+  const closeRowMenus = (except = null) => {
+    document.querySelectorAll('#fn-fdoc-table-body .fdoc-row-menu:not([hidden])').forEach((menu) => {
+      if (menu !== except) menu.hidden = true;
+    });
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.fdoc-row-menu') && !e.target.closest('[data-fdoc-menu-toggle]')) closeRowMenus();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeRowMenus();
+  });
+
   document.getElementById('fn-fdoc-table-body')?.addEventListener('click', (e) => {
+    const menuToggle = e.target.closest('[data-fdoc-menu-toggle]');
+    if (menuToggle) {
+      e.stopPropagation();
+      const cell = menuToggle.closest('td');
+      const menu = cell?.querySelector('.fdoc-row-menu');
+      if (!menu) return;
+      if (!menu.hidden) {
+        menu.hidden = true;
+        return;
+      }
+      closeRowMenus();
+      menu.hidden = false;
+      const r = menuToggle.getBoundingClientRect();
+      const menuW = menu.offsetWidth || 200;
+      const menuH = menu.offsetHeight || 160;
+      const left = Math.max(8, Math.min(r.right - menuW, window.innerWidth - menuW - 8));
+      const top = (r.bottom + menuH + 8 > window.innerHeight && r.top - menuH - 4 > 8)
+        ? r.top - menuH - 4
+        : r.bottom + 4;
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+      return;
+    }
+    if (e.target.closest('.fdoc-row-menu [data-fdoc-view], .fdoc-row-menu [data-fdoc-edit], .fdoc-row-menu [data-fdoc-del], .fdoc-row-menu [data-fdoc-attach]')) {
+      closeRowMenus();
+    }
     const attachBtn = e.target.closest('[data-fdoc-attach]');
     if (attachBtn) {
       openAttachMenu(attachBtn.dataset.fdocAttach, attachBtn);

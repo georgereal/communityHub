@@ -8,8 +8,8 @@ import { bindFinanceNewWindow } from './windowBridge.js';
 import {
     parseNoBrokerInvoicesRaisedFile,
     applyNoBrokerInvoicesRaisedImport,
-    getNoBrokerInvoicesRaised,
 } from './nobrokerInvoicesRaised.js';
+import { financeNewFetch } from './api.js';
 import { withButtonBusy } from '../buttonBusy.js';
 
 const STORAGE_KEY = 'fa-raised-optional-cols';
@@ -103,8 +103,14 @@ const readPivotDrilldown = () => {
     };
 };
 
-let pivotDrilldown = readPivotDrilldown();
-if (pivotDrilldown?.charge) optionalKeys.add(`charge:${pivotDrilldown.charge}`);
+// Read at every page mount — in the finance shell the module loads once but
+// each navigation carries its own query string.
+let pivotDrilldown = null;
+
+function refreshPivotDrilldownFromLocation() {
+    pivotDrilldown = readPivotDrilldown();
+    if (pivotDrilldown?.charge) optionalKeys.add(`charge:${pivotDrilldown.charge}`);
+}
 
 /** @type {Record<string, string>} per-column filter expressions */
 let columnFilters = {};
@@ -114,110 +120,122 @@ let lastRows = [];
 let lastChargeHeads = [];
 let lastRawKeys = [];
 
-const ACCOUNT_NAME_KEYS = [
-    'Account Name', 'Owner Name', 'Tenant Name', 'Resident Name',
-    'User Full Name', 'Primary Owner', 'Member Name',
-];
+// resident_name is denormalized at import (and backfilled for legacy rows —
+// see scripts/backfill-nobroker-resident-names.mjs), so no raw digging here.
+const accountNameOf = (row) => (row.resident_name ? String(row.resident_name) : '');
 
-const accountNameOf = (row) => {
-    if (row.resident_name) return String(row.resident_name);
-    const raw = row.raw && typeof row.raw === 'object' ? row.raw : {};
-    for (const k of ACCOUNT_NAME_KEYS) {
-        if (raw[k] != null && String(raw[k]).trim()) return String(raw[k]).trim();
+// --- Server-side table data --------------------------------------------------
+// The table is fully server-driven: filtering (expression grammar), sorting,
+// and pagination all happen in the list API — the client only renders the
+// rows it has loaded. `raw` snapshots ship only when a raw: column is visible
+// (per-page) or for the single-row details fetch.
+const PAGE_SIZE = 100;
+
+let rawKeysCache = null;
+let rawKeysPromise = null;
+
+let serverRows = [];
+let serverFilteredTotal = 0;
+let serverGrandTotal = 0;
+let serverSumRaised = 0;
+let serverDone = false;
+let serverLoading = false;
+let serverError = null;
+let fetchGen = 0;
+
+async function ensureRawKeys() {
+    if (rawKeysCache) return rawKeysCache;
+    if (!rawKeysPromise) {
+        rawKeysPromise = financeNewFetch('/api/finance/nobroker', { query: { raw_keys: '1' } })
+            .then((json) => {
+                rawKeysCache = {
+                    rawKeys: Array.isArray(json?.rawKeys) ? json.rawKeys : [],
+                    chargeHeads: Array.isArray(json?.chargeHeads) ? json.chargeHeads : [],
+                };
+                return rawKeysCache;
+            })
+            .catch(() => {
+                rawKeysPromise = null;
+                return null;
+            });
     }
-    for (const [k, v] of Object.entries(raw)) {
-        if (/account name|owner name|tenant name|resident/i.test(k) && v != null && String(v).trim()) {
-            return String(v).trim();
-        }
+    return rawKeysPromise;
+}
+
+const anyRawColumnVisible = () => [...optionalKeys].some((k) => k.startsWith('raw:'));
+
+function buildPageQuery(offset) {
+    const query = { limit: PAGE_SIZE, offset };
+    if (anyRawColumnVisible()) query.include_raw = '1';
+    if (pivotDrilldown) {
+        if (pivotDrilldown.charge) query.drill_charge = pivotDrilldown.charge;
+        if (pivotDrilldown.month) query.drill_month = pivotDrilldown.month;
+        if (pivotDrilldown.from) query.drill_from = pivotDrilldown.from;
+        if (pivotDrilldown.to) query.drill_to = pivotDrilldown.to;
     }
-    return '';
-};
+    for (const [key, expr] of Object.entries(columnFilters)) {
+        if (String(expr || '').trim()) query[`f_${key}`] = String(expr).trim();
+    }
+    return query;
+}
+
+/** Fingerprint of everything that shapes the server query — soft-nav revisits
+ * re-render cached rows when nothing changed, refetch when it did. */
+const queryFingerprint = () => JSON.stringify({
+    filters: Object.fromEntries(
+        Object.entries(columnFilters).filter(([, v]) => String(v || '').trim()),
+    ),
+    drill: pivotDrilldown
+        ? [pivotDrilldown.charge, pivotDrilldown.from, pivotDrilldown.to]
+        : null,
+    raw: anyRawColumnVisible(),
+});
+let lastFingerprint = null;
+
+async function fetchPage(offset, { append } = {}) {
+    const gen = fetchGen;
+    serverLoading = true;
+    serverError = null;
+    try {
+        const json = await financeNewFetch('/api/finance/nobroker', { query: buildPageQuery(offset) });
+        if (gen !== fetchGen) return; // superseded by a newer reset/filter change
+        const batch = Array.isArray(json?.rows) ? json.rows : [];
+        serverRows = append ? [...serverRows, ...batch] : batch;
+        serverFilteredTotal = Number(json?.filteredTotal ?? json?.total) || 0;
+        serverGrandTotal = Number(json?.total) || 0;
+        serverSumRaised = Number.isFinite(json?.sumRaised) ? json.sumRaised : 0;
+        serverDone = serverRows.length >= serverFilteredTotal || !batch.length;
+        if (!append) lastFingerprint = queryFingerprint();
+    } catch (err) {
+        if (gen !== fetchGen) return;
+        serverError = err?.message || 'Failed to load invoices.';
+    } finally {
+        if (gen === fetchGen) serverLoading = false;
+    }
+}
+
+function resetAndReload() {
+    fetchGen += 1;
+    serverRows = [];
+    serverDone = false;
+    const promise = fetchPage(0);
+    return promise.then(() => renderInvoicesRaisedPage());
+}
+
+async function fetchRowWithRaw(row) {
+    const id = String(row?._id || row?.id || '');
+    if (!id) return row;
+    const json = await financeNewFetch('/api/finance/nobroker', { query: { id } });
+    const full = Array.isArray(json?.rows) ? json.rows[0] : null;
+    if (full?.raw) row.raw = full.raw;
+    return row;
+}
 
 const chargeAmount = (row, head) => {
     const charges = row.charges && typeof row.charges === 'object' ? row.charges : {};
     return parseFloat(charges[head]) || 0;
 };
 
-/** Raw comparable value for a column (number or string). */
-const columnRawValue = (row, col) => {
-    const key = col.key;
-    if (key === 'billing_month') return monthLabel(row.billing_month);
-    if (key === 'unit_number') return row.unit_number || '';
-    if (key === 'invoice_number') return row.invoice_number || '';
-    if (key === 'total_raised') return parseFloat(row.total_raised) || 0;
-    if (key === 'resident_name') return accountNameOf(row);
-    if (key === 'occupancy_status') return row.occupancy_status || '';
-    if (key === 'start_period_date' || key === 'end_period_date' || key === 'invoice_date' || key === 'due_date') {
-        return row[key] || '';
-    }
-    if (key === 'source_file') return row.source_file || '';
-    if (key.startsWith('charge:')) return chargeAmount(row, key.slice('charge:'.length));
-    if (key.startsWith('raw:')) {
-        const field = key.slice('raw:'.length);
-        const v = row.raw?.[field];
-        if (typeof v === 'number' && Number.isFinite(v)) return v;
-        if (v == null || v === '') return col.numeric ? 0 : '';
-        const asNum = parseFloat(String(v).replace(/[,₹\s]/g, ''));
-        if (col.numeric && Number.isFinite(asNum)) return asNum;
-        return String(v);
-    }
-    return row[key] ?? '';
-};
-
-/**
- * Match typed filter against a cell.
- * Numbers: `0`, `=0`, `>1000`, `>=500`, `<100`, `<=50`, `!=0`, `100-500`
- * Text: case-insensitive contains (use `=` for exact).
- */
-const matchesColumnFilter = (expr, value, { numeric } = {}) => {
-    const raw = String(expr ?? '').trim();
-    if (!raw) return true;
-
-    const asNumber = (v) => {
-        if (typeof v === 'number' && Number.isFinite(v)) return v;
-        const n = parseFloat(String(v ?? '').replace(/[,₹\s]/g, ''));
-        return Number.isFinite(n) ? n : null;
-    };
-
-    const range = raw.match(/^(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)$/);
-    if (range) {
-        const lo = parseFloat(range[1]);
-        const hi = parseFloat(range[2]);
-        const n = asNumber(value);
-        if (n == null) return false;
-        return n >= Math.min(lo, hi) && n <= Math.max(lo, hi);
-    }
-
-    const cmp = raw.match(/^(>=|<=|!=|<>|>|<|=)\s*(-?\d+(?:\.\d+)?)$/);
-    if (cmp) {
-        const op = cmp[1] === '<>' ? '!=' : cmp[1];
-        const target = parseFloat(cmp[2]);
-        const n = asNumber(value);
-        if (n == null) return false;
-        if (op === '>=') return n >= target;
-        if (op === '<=') return n <= target;
-        if (op === '>') return n > target;
-        if (op === '<') return n < target;
-        if (op === '!=') return n !== target;
-        return n === target;
-    }
-
-    // Bare number → equals (so "0" finds zeros)
-    if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
-        const target = parseFloat(raw);
-        const n = asNumber(value);
-        if (n == null) return false;
-        return Math.abs(n - target) < 0.0005;
-    }
-
-    const text = String(value ?? '').toLowerCase();
-    const q = raw.toLowerCase();
-    if (q.startsWith('=')) return text === q.slice(1).trim();
-    if (numeric && asNumber(value) == null && text === '—') {
-        // empty amount cells shown as — treat as 0 for text? skip
-    }
-    return text.includes(q);
-};
 
 const filtersActive = () => Boolean(pivotDrilldown)
     || Object.values(columnFilters).some((v) => String(v || '').trim());
@@ -230,7 +248,7 @@ const clearFilters = () => {
         ['charge', 'month', 'from', 'to', 'scope'].forEach((key) => url.searchParams.delete(key));
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     }
-    renderInvoicesRaisedPage();
+    void resetAndReload();
 };
 
 const PREFERRED_HEADS = [
@@ -245,7 +263,7 @@ const PREFERRED_HEADS = [
 ];
 
 /** Excel headers stored in raw that aren't already shown as mapped/charge cols. */
-const allRawFieldKeys = (rows) => {
+const allRawFieldKeys = (rows, chargeHeads = []) => {
     const skipNorm = new Set([
         ...CORE_COLS.map((c) => c.label.toLowerCase()),
         'month', 'unit', 'invoice #', 'total raised',
@@ -254,23 +272,28 @@ const allRawFieldKeys = (rows) => {
         'due date', 'actual due date', 'display due date',
         'resident name', 'occupancy status',
     ]);
-    const set = new Set();
+    const chargeNorm = new Set(chargeHeads.map((h) => h.toLowerCase().replace(/[\s_]+/g, ' ').trim()));
+    const serverKeys = Array.isArray(rawKeysCache?.rawKeys) ? rawKeysCache.rawKeys : [];
+    const set = new Set(serverKeys);
+    // Supplement with anything already merged into rows (post lazy-load/upload).
     rows.forEach((r) => {
         const raw = r.raw && typeof r.raw === 'object' ? r.raw : {};
-        Object.keys(raw).forEach((k) => {
-            const n = k.toLowerCase().replace(/[\s_]+/g, ' ').trim();
-            if (skipNorm.has(n)) return;
-            const charges = r.charges && typeof r.charges === 'object' ? r.charges : {};
-            if (Object.prototype.hasOwnProperty.call(charges, k)) return;
-            set.add(k);
-        });
+        Object.keys(raw).forEach((k) => set.add(k));
     });
-    return [...set].sort((a, b) => a.localeCompare(b));
+    return [...set]
+        .filter((k) => {
+            const n = k.toLowerCase().replace(/[\s_]+/g, ' ').trim();
+            return !skipNorm.has(n) && !chargeNorm.has(n);
+        })
+        .sort((a, b) => a.localeCompare(b));
 };
 
-const allChargeHeads = (rows) => {
-    const set = new Set();
-    rows.forEach((r) => {
+const allChargeHeads = () => {
+    const server = Array.isArray(rawKeysCache?.chargeHeads) ? rawKeysCache.chargeHeads : [];
+    // Supplement with heads on rows already loaded (covers a fresh import
+    // before the keys aggregation refetches).
+    const set = new Set(server);
+    serverRows.forEach((r) => {
         const charges = r.charges && typeof r.charges === 'object' ? r.charges : {};
         Object.keys(charges).forEach((k) => set.add(k));
     });
@@ -325,33 +348,6 @@ const visibleColumns = (chargeHeads, rawKeys) => {
         }
     });
     return cols;
-};
-
-const filteredRows = (rows, cols) => {
-    let list = [...rows];
-    if (pivotDrilldown) {
-        list = list.filter((row) => {
-            const month = String(row.billing_month || '').slice(0, 7);
-            if (pivotDrilldown.from && month < pivotDrilldown.from) return false;
-            if (pivotDrilldown.to && month > pivotDrilldown.to) return false;
-            if (pivotDrilldown.charge && chargeAmount(row, pivotDrilldown.charge) === 0) return false;
-            return true;
-        });
-    }
-    const active = cols.filter((c) => String(columnFilters[c.key] || '').trim());
-    if (active.length) {
-        list = list.filter((row) =>
-            active.every((c) =>
-                matchesColumnFilter(columnFilters[c.key], columnRawValue(row, c), { numeric: Boolean(c.numeric) }),
-            ),
-        );
-    }
-    list.sort((a, b) =>
-        String(b.billing_month || '').localeCompare(String(a.billing_month || ''))
-        || String(a.unit_number || '').localeCompare(String(b.unit_number || ''), undefined, { numeric: true })
-        || String(a.invoice_number || '').localeCompare(String(b.invoice_number || '')),
-    );
-    return list;
 };
 
 const renderColumnPicker = (chargeHeads, rawKeys) => {
@@ -414,11 +410,10 @@ const syncClearFiltersBtn = () => {
 const filterPlaceholder = (col) => (col.numeric ? '>1000 / 0' : 'Filter…');
 
 export function renderInvoicesRaisedPage() {
-    const rows = getNoBrokerInvoicesRaised();
-    const chargeHeads = allChargeHeads(rows);
-    const rawKeys = allRawFieldKeys(rows);
+    const chargeHeads = allChargeHeads();
+    const rawKeys = allRawFieldKeys(serverRows, chargeHeads);
     const cols = visibleColumns(chargeHeads, rawKeys);
-    const list = filteredRows(rows, cols);
+    const list = serverRows;
     lastRows = list;
     lastChargeHeads = chargeHeads;
     lastRawKeys = rawKeys;
@@ -428,7 +423,7 @@ export function renderInvoicesRaisedPage() {
 
     const meta = document.getElementById('fn-raised-page-meta');
     if (meta) {
-        const total = list.reduce((s, r) => s + (parseFloat(r.total_raised) || 0), 0);
+        const total = serverSumRaised;
         let pivotLabel = '';
         if (pivotDrilldown) {
             const parts = [];
@@ -440,12 +435,14 @@ export function renderInvoicesRaisedPage() {
             }
             pivotLabel = parts.length ? `Pivot filter: ${parts.join(' · ')} · ` : 'Pivot filter · ';
         }
-        if (!rows.length) {
+        if (serverError) {
+            meta.textContent = serverError;
+        } else if (!serverGrandTotal && !serverLoading) {
             meta.textContent = 'No data yet — upload a NoBroker invoice export.';
         } else if (filtersActive()) {
-            meta.textContent = `${pivotLabel}Showing ${list.length} of ${rows.length} row(s) · ${formatMoney(total)}`;
+            meta.textContent = `${pivotLabel}Showing ${list.length} of ${serverFilteredTotal} row(s) · ${formatMoney(total)}`;
         } else {
-            meta.textContent = `${list.length} row(s) · ${formatMoney(total)}`;
+            meta.textContent = `${serverFilteredTotal} row(s) · ${formatMoney(total)}`;
         }
     }
 
@@ -469,9 +466,10 @@ export function renderInvoicesRaisedPage() {
     }
     if (tbody) {
         if (!list.length) {
-            tbody.innerHTML = `<tr><td colspan="${Math.max(cols.length + 1, 1)}" class="maintenance-dues-empty">${
-                rows.length ? 'No rows match the column filters.' : 'No invoice rows to show.'
-            }</td></tr>`;
+            const emptyMsg = serverLoading && !serverRows.length
+                ? 'Loading…'
+                : (serverGrandTotal ? 'No rows match the column filters.' : 'No invoice rows to show.');
+            tbody.innerHTML = `<tr><td colspan="${Math.max(cols.length + 1, 1)}" class="maintenance-dues-empty">${emptyMsg}</td></tr>`;
         } else {
             tbody.innerHTML = list.map((row, idx) => `
         <tr>
@@ -591,14 +589,19 @@ async function handleUpload(file) {
             const result = await applyNoBrokerInvoicesRaisedImport(parsed);
             (result.chargeHeads || []).forEach((h) => optionalKeys.add(`charge:${h}`));
             optionalKeys.add('resident_name');
-            const sampleRaw = getNoBrokerInvoicesRaised()[0]?.raw || {};
+            // State rows rehydrate slim — use the parsed file for raw sampling.
+            const sampleRaw = parsed.rows?.[0]?.raw || {};
             ['Owner Name', 'Tenant Name', 'Unit Number', 'Unit Name', 'Bill Area', 'bill_id', 'Account Name']
                 .forEach((k) => {
                     if (sampleRaw[k] != null) optionalKeys.add(`raw:${k}`);
                 });
             if (sampleRaw['Account Name'] != null) optionalKeys.add('resident_name');
             saveOptionalKeys(optionalKeys);
-            renderInvoicesRaisedPage();
+            // Keys aggregation may have new columns/heads from this file.
+            rawKeysCache = null;
+            rawKeysPromise = null;
+            void ensureRawKeys();
+            await resetAndReload();
             try {
                 const { renderFinanceAnalytics } = await import('./financeAnalytics.js');
                 renderFinanceAnalytics();
@@ -614,10 +617,15 @@ async function handleUpload(file) {
 }
 
 export function initInvoicesRaisedPage() {
-    if (wired) {
+    // Finance shell: fragment DOM is rebuilt on every visit, so wiring must
+    // re-run per mount. All listeners below attach to fragment elements, which
+    // are fresh each time — re-wiring is correct and leak-free.
+    const root = document.getElementById('fn-subview-invoices-raised');
+    if (root?.dataset.pageWired === '1') {
         renderInvoicesRaisedPage();
         return;
     }
+    if (root) root.dataset.pageWired = '1';
     wired = true;
 
     document.getElementById('fn-raised-page-upload-btn')?.addEventListener('click', () => {
@@ -652,6 +660,11 @@ export function initInvoicesRaisedPage() {
         else optionalKeys.delete(key);
         saveOptionalKeys(optionalKeys);
         renderInvoicesRaisedPage();
+        // Raw values ship per-page only when a raw column is visible — enabling
+        // one requires a refetch; charge/meta columns are already in the slim rows.
+        if (input.checked && key.startsWith('raw:') && !serverRows.some((r) => r.raw)) {
+            void resetAndReload();
+        }
     });
 
     // Column filter row — preserve focus while typing
@@ -661,28 +674,65 @@ export function initInvoicesRaisedPage() {
         const btn = e.target.closest('[data-raised-details]');
         if (!btn) return;
         const row = lastRows[Number(btn.dataset.raisedDetails)];
-        if (row) openRaisedDetailsModal(row);
+        if (!row) return;
+        // Details show every Excel field — lazy-fetch this row's raw snapshot.
+        if (!row.raw) {
+            void fetchRowWithRaw(row).then(() => openRaisedDetailsModal(row));
+            return;
+        }
+        openRaisedDetailsModal(row);
     });
+    let filterDebounce = 0;
     tableWrap?.addEventListener('input', (e) => {
         const input = e.target.closest('[data-raised-col-filter]');
         if (!input) return;
         const key = input.dataset.raisedColFilter;
         columnFilters[key] = input.value;
-        const activeEl = document.activeElement;
-        const activeKey = activeEl?.dataset?.raisedColFilter;
-        const selStart = activeEl?.selectionStart;
-        const selEnd = activeEl?.selectionEnd;
-        renderInvoicesRaisedPage();
-        if (activeKey) {
-            const again = document.querySelector(`[data-raised-col-filter="${CSS.escape(activeKey)}"]`);
-            if (again) {
-                again.focus();
-                if (typeof selStart === 'number') {
-                    try { again.setSelectionRange(selStart, selEnd); } catch { /* ignore */ }
+        syncClearFiltersBtn();
+        const hadFocus = document.activeElement === input;
+        if (filterDebounce) clearTimeout(filterDebounce);
+        filterDebounce = setTimeout(() => {
+            filterDebounce = 0;
+            void resetAndReload().then(() => {
+                // The thead rebuild drops focus — restore it so typing continues.
+                if (!hadFocus) return;
+                const again = document.querySelector(`[data-raised-col-filter="${CSS.escape(key)}"]`);
+                if (again && document.activeElement !== again) {
+                    again.focus();
+                    const len = again.value.length;
+                    try { again.setSelectionRange(len, len); } catch { /* ignore */ }
                 }
-            }
-        }
+            });
+        }, 350);
     });
 
     renderInvoicesRaisedPage();
+    // Pivot drilldown arrives via query string on every mount — refresh before
+    // deciding whether cached rows still match.
+    refreshPivotDrilldownFromLocation();
+    // Excel-column keys + charge heads are a tiny server aggregation — fetch
+    // eagerly so the picker is populated by the time anyone opens it.
+    if (!rawKeysCache) {
+        void ensureRawKeys().then(() => renderInvoicesRaisedPage());
+    }
+    // Initial/refresh load: only hit the server when the query shape changed
+    // (first visit, new drilldown, filters edited). Otherwise cached rows render.
+    if (!serverRows.length || lastFingerprint !== queryFingerprint()) {
+        void resetAndReload();
+    }
+
+    // Infinite scroll — sentinel sits after the table inside the scroll wrap.
+    const sentinel = document.getElementById('fn-raised-scroll-sentinel');
+    if (sentinel && typeof IntersectionObserver !== 'undefined') {
+        const observer = new IntersectionObserver((entries) => {
+            if (!entries.some((en) => en.isIntersecting)) return;
+            if (serverDone || serverLoading || serverError) return;
+            if (!sentinel.isConnected) {
+                observer.disconnect();
+                return;
+            }
+            void fetchPage(serverRows.length, { append: true }).then(() => renderInvoicesRaisedPage());
+        }, { rootMargin: '400px' });
+        observer.observe(sentinel);
+    }
 }

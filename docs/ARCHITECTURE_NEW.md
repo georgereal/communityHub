@@ -16,7 +16,7 @@ Each product domain owns:
 | **Auth** | `/api/auth-session`, `/api/auth-password` | `apps/new/api/auth-router.js` | sessions via cookie; password hashes on `rbac_directory` |
 | **Finance** | `/api/finance/*` | `apps/new/api/finance/router.js` + `financeMongo/` | `finance_config`, `ledger_entries`, `vouchers`, `bank_imports`, … |
 | **Property** | `/api/property/*` | `apps/new/api/property-router.js` → `propertyMongo/` | units, vehicles, residents, slots |
-| **Integrations** | `/api/integrations/*` (+ legacy `/api/passbook-*`, `/api/oauth-*`, …) | `apps/new/api/integrations-router.js` → `integrationsMongo/` | `external_connections`, `passbook_ocr_jobs`, `ledger_sync_*`, `user_oauth_connections` |
+| **Integrations** | `/api/integrations/*` | `apps/new/api/integrations-router.js` → `integrationsMongo/` | `external_connections`, `passbook_ocr_jobs`, `ledger_sync_*`, `user_oauth_connections` |
 | **Identity / admin** | `/api/rbac-mongo`, `/api/new/workspace-boot`, `/api/dashboard-summary` | `apps/new/api/identity-router.js` | `rbac_*` |
 | **Activity** | `/api/activity/*` | `apps/new/api/activity-router.js` → `activityMongo/` | `activity_audit_log` |
 | **Storage** | `/api/storage` | `apps/new/api/storage.js` (R2) | — |
@@ -84,10 +84,6 @@ Backfill: `npm run migrate:logs-mongo` (prefers `*_temp`). GET `/api/activity/ev
 
 **Public callback (external provider):** `POST /api/passbook-webhook?job_id=&token=`  
 Kept outside `/api/integrations/*` so tunnel URLs and Evolyx config stay stable. Implementation is still Mongo in `integrationsMongo`.
-
-### Legacy exact aliases
-
-`/api/external-connections`, `/api/passbook-parse`, `/api/passbook-jobs` are explicit legacy aliases in `server/apiRouteDefs.js` (same Mongo stores). **New UI must call `/api/integrations/...`.** Classic may keep legacy paths until migrated.
 
 ---
 

@@ -60,7 +60,7 @@ export function clearFinanceCtx() {
     } catch { /* ignore */ }
 }
 
-/** Map SPA portalState → finance ctx before navigating to /finance/*.html */
+/** Map SPA portalState → finance ctx before navigating to /finance/* */
 export function writeFinanceCtxFromPortal(portalState) {
     const aptId = portalState?.access?.activeApartmentId;
     if (!aptId) throw new Error('No active apartment to write finance context.');
@@ -83,13 +83,13 @@ export function writeFinanceCtxFromPortal(portalState) {
 }
 
 export const FINANCE_PAGES = {
-    reports: { path: '/finance/reports.html', label: 'Financial reports', subview: 'reports', icon: 'fa-chart-line' },
-    ledger: { path: '/finance/ledger.html', label: 'Ledger', subview: 'ledger', icon: 'fa-book' },
-    docs: { path: '/finance/docs.html', label: 'Bills & receipts', subview: 'finance-docs', icon: 'fa-file-invoice' },
-    'expense-plan': { path: '/finance/expense-plan.html', label: 'Expense plan', subview: 'expense-plan', icon: 'fa-calendar-check' },
-    'invoices-raised': { path: '/finance/invoices-raised.html', label: 'Invoices Raised', subview: 'invoices-raised', icon: 'fa-file-invoice-dollar' },
-    'bank-recon': { path: '/finance/bank-recon.html', label: 'Bank Reconciliation', subview: 'bank-recon', icon: 'fa-scale-balanced' },
-    'bill-uploads': { path: '/finance/bill-uploads.html', label: 'AI bill uploads', subview: 'bill-uploads', icon: 'fa-wand-magic-sparkles' },
+    reports: { path: '/finance/reports', label: 'Financial reports', subview: 'reports', icon: 'fa-chart-line' },
+    ledger: { path: '/finance/ledger', label: 'Ledger', subview: 'ledger', icon: 'fa-book' },
+    docs: { path: '/finance/docs', label: 'Bills & receipts', subview: 'finance-docs', icon: 'fa-file-invoice' },
+    'expense-plan': { path: '/finance/expense-plan', label: 'Expense plan', subview: 'expense-plan', icon: 'fa-calendar-check' },
+    'invoices-raised': { path: '/finance/invoices-raised', label: 'Invoices Raised', subview: 'invoices-raised', icon: 'fa-file-invoice-dollar' },
+    'bank-recon': { path: '/finance/bank-recon', label: 'Bank Reconciliation', subview: 'bank-recon', icon: 'fa-scale-balanced' },
+    'bill-uploads': { path: '/finance/bill-uploads', label: 'AI bill uploads', subview: 'bill-uploads', icon: 'fa-wand-magic-sparkles' },
 };
 
 export function financePathForRoute(route) {
@@ -126,7 +126,16 @@ export function navigateFinance(routeOrKey) {
     if (path) {
         const here = window.location.pathname.replace(/\/$/, '') || '/';
         const there = String(path).replace(/\/$/, '') || '/';
-        if (here === there && document.documentElement.dataset.financeApp === '1') return;
+        const inFinanceShell = window.location.pathname.startsWith('/finance');
+        if (here === there && inFinanceShell) return;
+        if (inFinanceShell) {
+            // Same shell — swap pages without a document load.
+            void import('../appShell/navProgress.js').then((m) => m.beginSoftNavigation?.());
+            window.dispatchEvent(new CustomEvent('ch-mpa-inapp-nav', {
+                detail: { href: String(path), route: routeOrKey },
+            }));
+            return;
+        }
         void import('../appShell/forceDocumentNav.js').then((m) => {
             m.forceDocumentNavigation(path);
         });

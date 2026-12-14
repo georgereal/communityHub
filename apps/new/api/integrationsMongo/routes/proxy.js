@@ -1,5 +1,9 @@
-import { requireSession } from '../../../packages/server/serverAuth.js';
-import { readJsonBody } from '../../../packages/server/httpRequest.js';
+/**
+ * POST /api/integrations/proxy — session-scoped forward proxy for external
+ * provider APIs (Microsoft Graph, Google Sheets). Allowlist-only.
+ */
+import { requireSession } from '../../../../../packages/server/serverAuth.js';
+import { readJsonBody } from '../../../../../packages/server/httpRequest.js';
 
 const ALLOWED_HOSTS = new Set([
     'graph.microsoft.com',
@@ -11,7 +15,7 @@ const ALLOWED_HOSTS = new Set([
 function logExternal(userId, url, method, ms, status, error) {
     console.log(JSON.stringify({
         ts: new Date().toISOString(),
-        layer: 'api/external-proxy',
+        layer: 'api/integrations/proxy',
         userId,
         url,
         method,
@@ -22,7 +26,7 @@ function logExternal(userId, url, method, ms, status, error) {
     }));
 }
 
-export default async function handler(req, res) {
+export async function handle(req, res) {
     if (req.method !== 'POST') {
         return res.status(405).json({ error: 'Method not allowed' });
     }

@@ -20,7 +20,11 @@ export function readBody(req) {
     });
 }
 
-export function attachResponseHelpers(res) {
+import { gzipSync } from 'node:zlib';
+
+const GZIP_MIN_BYTES = 1024;
+
+export function attachResponseHelpers(res, req) {
     if (typeof res.status !== 'function') {
         res.status = (code) => {
             res.statusCode = code;
@@ -32,7 +36,19 @@ export function attachResponseHelpers(res) {
             if (!res.getHeader('Content-Type')) {
                 res.setHeader('Content-Type', 'application/json');
             }
-            res.end(JSON.stringify(data));
+            const body = JSON.stringify(data);
+            // gzip large JSON when the client accepts it — repetitive row keys
+            // compress 5-10x. Caddy passes Content-Encoding through untouched.
+            const acceptsGzip = (req?.headers?.['accept-encoding'] || '').includes('gzip');
+            if (acceptsGzip && body.length >= GZIP_MIN_BYTES) {
+                const zipped = gzipSync(Buffer.from(body));
+                res.setHeader('Content-Encoding', 'gzip');
+                res.setHeader('Vary', 'Accept-Encoding');
+                res.setHeader('Content-Length', zipped.length);
+                res.end(zipped);
+                return res;
+            }
+            res.end(body);
             return res;
         };
     }

@@ -1,5 +1,4 @@
 /** Finance-New clone (nobrokerInvoicesRaised.js) */
-import { fnFinances, fnLedger, ensureFnClassicShape } from './classicState.js';
 /**
  * NoBroker "invoices raised" monthly export → DB + finance report stacks.
  * Current-period charge heads, including current late-payment/fine charges but
@@ -7,7 +6,6 @@ import { fnFinances, fnLedger, ensureFnClassicShape } from './classicState.js';
  * Reads .xls and .xlsx via SheetJS (NoBroker often exports legacy .xls).
  */
 import { portalState } from '../store.js';
-import { pullState } from './pull.js';
 import { mongoInsert, mongoDelete } from './mongoWrite.js';
 
 const MONTH_NAMES = {
@@ -786,18 +784,8 @@ export async function applyNoBrokerInvoicesRaisedImport(parsed) {
     else inserted.push(...chunk);
   }
 
-  // Refresh Finance-New Mongo state; seed local if needed.
-  await pullState({ packs: ['nobroker'] });
-  ensureFnClassicShape();
-  if (!fnFinances().nobrokerInvoicesRaised?.length && inserted.length) {
-    fnFinances().nobrokerInvoicesRaised = inserted;
-  } else if (inserted.length) {
-    // Prefer DB rows for the months we just wrote.
-    const monthSet = new Set(months.map((m) => String(m).slice(0, 10)));
-    const keep = (fnFinances().nobrokerInvoicesRaised || [])
-      .filter((r) => !monthSet.has(String(r.billing_month || '').slice(0, 10)));
-    fnFinances().nobrokerInvoicesRaised = [...inserted, ...keep];
-  }
+  // The invoices-raised table is server-driven and refetches itself after
+  // import — no client-side state stitching needed here.
 
   return {
     importedCount: inserted.length || payload.length,
@@ -806,49 +794,4 @@ export async function applyNoBrokerInvoicesRaisedImport(parsed) {
     totalRaised: (inserted.length ? inserted : payload)
       .reduce((s, r) => s + (parseFloat(r.total_raised) || 0), 0),
   };
-}
-
-export const getNoBrokerInvoicesRaised = () =>
-  fnFinances()?.nobrokerInvoicesRaised || [];
-
-/**
- * Aggregate charge heads by month for stacked charts.
- * @returns {{ heads: string[], series: Record<string, number[]>, monthTotals: number[] }}
- */
-export function buildRaisedInvoicesStack(months, invoices = getNoBrokerInvoicesRaised()) {
-  const headTotals = new Map();
-  const perMonth = months.map(() => new Map());
-
-  invoices.forEach((inv) => {
-    const bm = String(inv.billing_month || '').slice(0, 7);
-    const mi = months.findIndex((m) => {
-      const key = `${m.y}-${String(m.m + 1).padStart(2, '0')}`;
-      return key === bm;
-    });
-    if (mi < 0) return;
-
-    const charges = inv.charges && typeof inv.charges === 'object' ? inv.charges : {};
-    Object.entries(charges).forEach(([head, raw]) => {
-      const amt = parseAmount(raw);
-      if (Math.abs(amt) < 0.001) return;
-      perMonth[mi].set(head, (perMonth[mi].get(head) || 0) + amt);
-      headTotals.set(head, (headTotals.get(head) || 0) + Math.abs(amt));
-    });
-  });
-
-  const preferred = PREFERRED_HEAD_LABELS.filter((h) => (headTotals.get(h) || 0) > 0);
-  const extras = [...headTotals.keys()]
-    .filter((h) => !PREFERRED_HEAD_LABELS.includes(h))
-    .sort((a, b) => (headTotals.get(b) || 0) - (headTotals.get(a) || 0));
-  const heads = [...preferred, ...extras];
-
-  const series = {};
-  heads.forEach((head) => {
-    series[head] = perMonth.map((map) => Math.round((map.get(head) || 0) * 100) / 100);
-  });
-  const monthTotals = perMonth.map((map) =>
-    Math.round([...map.values()].reduce((s, v) => s + v, 0) * 100) / 100,
-  );
-
-  return { heads, series, monthTotals };
 }

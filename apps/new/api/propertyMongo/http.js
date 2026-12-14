@@ -3,6 +3,7 @@ import { getQueryParam, readJsonBody } from '../../../../packages/server/httpReq
 import { logMongoApi } from '../../../../packages/server/mongoLog.js';
 import { PropertyHttpError } from './errors.js';
 import { connectPropertyMongo } from './mongoose.js';
+import { invalidateApartmentCache } from '../../../../packages/server/apartmentCache.js';
 import { ensurePropertyIndexes } from './service.js';
 
 function apartmentIdFrom(req, body = {}) {
@@ -40,6 +41,9 @@ export function propertyHandler({ perms, op, collection = 'property_units', run 
                 user: auth.user,
                 id: routeId(req),
             });
+            if (!['GET', 'HEAD'].includes(method)) {
+                invalidateApartmentCache(apartmentId);
+            }
             logMongoApi({
                 layer: 'api/property',
                 method,

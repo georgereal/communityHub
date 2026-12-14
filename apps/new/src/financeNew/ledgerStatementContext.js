@@ -41,6 +41,28 @@ export function buildLedgerStatementContext() {
 
 /** @param {object} txn */
 export function enrichTxnWithStatementLine(txn, ctx) {
+    // Server-enriched rows carry their statement join — no imports pack needed.
+    if (txn?.bank_line && ctx?.byTxnId?.get(txn.id) == null) {
+        const bl = txn.bank_line;
+        const line = {
+            id: bl.line_id,
+            line_date: bl.line_date,
+            line_order: bl.line_order,
+            order_source: bl.order_source,
+            source_row_index: bl.source_row_index,
+            balance: bl.passbook_balance,
+            computedBalance: bl.computed_balance,
+            passbookMismatch: !!bl.passbook_mismatch,
+        };
+        return {
+            line,
+            computedBalance: bl.computed_balance ?? null,
+            passbookBalance: bl.passbook_balance ?? null,
+            source_row_index: bl.source_row_index ?? null,
+            line_order: bl.line_order ?? null,
+            passbookMismatch: !!bl.passbook_mismatch,
+        };
+    }
     const line = ctx?.byTxnId?.get(txn.id) || null;
     if (!line) {
         return {

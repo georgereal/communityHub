@@ -127,13 +127,4 @@ echo
 sudo systemctl --no-pager --full status communityhub | head -n 20
 EOF
 
-if [[ "${HETZNER_REMOVE_LEGACY_RUNTIME:-0}" == "1" ]]; then
-  echo "==> Removing obsolete serverless compatibility artifacts"
-  ssh "${SSH_OPTS[@]}" "$REMOTE" \
-    "set -e; sudo rm -rf '${HETZNER_APP_DIR}/api' '${HETZNER_APP_DIR}/classic/api'; sudo rmdir '${HETZNER_APP_DIR}/classic' 2>/dev/null || true"
-else
-  echo "==> Leaving obsolete remote api/ and classic/api artifacts inert"
-  echo "    Set HETZNER_REMOVE_LEGACY_RUNTIME=1 to remove them after a successful deploy."
-fi
-
 echo "==> Deploy complete → ${REMOTE}:${HETZNER_APP_DIR}"

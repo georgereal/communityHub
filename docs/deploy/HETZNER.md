@@ -89,7 +89,7 @@ Important flags:
 npm run deploy:hetzner
 ```
 
-Builds locally, verifies the server runtime import graph, rsyncs `dist/`, `apps/new/api/`, `packages/`, and `server/`, runs `npm ci --omit=dev` on the VM, and restarts `communityhub`. Obsolete remote `api/` and `classic/api/` artifacts are inert because the server no longer reads them; remove them explicitly with `HETZNER_REMOVE_LEGACY_RUNTIME=1 npm run deploy:hetzner` after validating the first server-native deploy.
+Builds locally, verifies the server runtime import graph, rsyncs `dist/`, `apps/new/api/`, `packages/`, and `server/`, runs `npm ci --omit=dev` on the VM, and restarts `communityhub`.
 
 ### 1.6 DNS
 

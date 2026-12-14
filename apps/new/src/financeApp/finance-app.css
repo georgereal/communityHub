@@ -1559,6 +1559,51 @@ html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-cat-col {
   min-width: 5.5rem;
   max-width: 9rem;
 }
+
+/* Long bank refs (UPI/NEFT narrations) are unbreakable tokens — cap and wrap them so
+   particulars/payment columns never force the bills table past the viewport. */
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-cell--particulars,
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-cell--payment {
+  overflow-wrap: anywhere;
+  min-width: 5rem;
+  max-width: 11rem;
+}
+
+/* Icon-button cluster must be allowed to wrap when the table is squeezed —
+   otherwise the whole row of buttons is one unbreakable min-width. */
+html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table .fdoc-actions {
+  white-space: nowrap;
+  width: 1%;
+}
+
+/* Status pill + linked-txn chip stack vertically — cap the column so it doesn't
+   claim side-by-side width and starve the other columns. */
+html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table .fdoc-status-cell {
+  max-width: 8rem;
+}
+
+/* Narrow desktops (≤1150px content windows): the bills table cannot fit all eleven
+   columns — the wallet column is redundant with the payment-mode cell, and tighter
+   padding/caps keep the rest readable instead of spilling past the viewport. */
+@media (max-width: 1150px) and (min-width: 768px) {
+  html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table .fdoc-cell--wallet {
+    display: none;
+  }
+
+  html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table th,
+  html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table td {
+    padding-left: 0.18rem;
+    padding-right: 0.18rem;
+  }
+
+  html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-cat-col {
+    max-width: 7rem;
+  }
+
+  html[data-finance-app="1"] #fn-subview-finance-docs .cash-float-table .fdoc-status-cell {
+    max-width: 7rem;
+  }
+}
 html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-att-count {
   display: inline-flex;
   align-items: center;
@@ -1628,6 +1673,20 @@ html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-att-count:hover {
   color: var(--text-dim, #64748b);
   width: 1rem;
   text-align: center;
+}
+
+/* Row-level overflow menu (bills table) — same look, opened from the row kebab */
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-row-menu {
+  min-width: 11rem;
+}
+
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-attach-menu__item--danger,
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-attach-menu__item--danger .fa-solid {
+  color: var(--danger, #dc2626);
+}
+
+html[data-finance-app="1"] #fn-subview-finance-docs .fdoc-attach-menu__item--danger:hover {
+  background: #fef2f2;
 }
 
 /* In-browser camera capture modal (desktop getUserMedia) */

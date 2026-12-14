@@ -105,7 +105,7 @@ async function injectHeaderActions(meta) {
     applyCapabilityGates(document.getElementById('fn-accounts-header-actions') || document);
 }
 
-async function injectModals({ ledgerOnly = false, bankRecon = false } = {}) {
+export async function injectFinanceModals({ ledgerOnly = false, bankRecon = false } = {}) {
     let host = document.getElementById('finance-app-modals');
     if (!host) {
         host = document.createElement('div');
@@ -132,7 +132,9 @@ async function injectModals({ ledgerOnly = false, bankRecon = false } = {}) {
     }
     if (bankRecon) {
         const { default: bankReconModalsHtml } = await import('./html/_bank-recon-modals.html?raw');
-        parts.push(bankReconModalsHtml);
+        // Own sub-container so the bank-recon page can reset this DOM per mount —
+        // its init binds modal elements directly and must not double-bind.
+        parts.push(`<div id="finance-bank-recon-modals">${bankReconModalsHtml}</div>`);
     }
     const { default: receiptViewerHtml } = await import('./html/_receipt-viewer-modal.html?raw');
     parts.push(receiptViewerHtml);
@@ -234,7 +236,7 @@ export async function mountFinancePage({
     wireInfoTips();
 
     if (withModals || withBankReconModals) {
-        await injectModals({
+        await injectFinanceModals({
             ledgerOnly: withBankReconModals && !withModals,
             bankRecon: withBankReconModals,
         });
@@ -244,3 +246,89 @@ export async function mountFinancePage({
 }
 
 export { PAGE_META };
+
+
+/** Reset bank-recon modal DOM to pristine unbound state (per shell mount). */
+export async function refreshBankReconModals() {
+    const host = document.getElementById('finance-bank-recon-modals');
+    if (!host) return;
+    const { default: bankReconModalsHtml } = await import('./html/_bank-recon-modals.html?raw');
+    host.innerHTML = bankReconModalsHtml;
+}
+
+/* ---------------------------------------------------------------------------
+ * Finance shell (soft navigation) support.
+ * bootFinanceShellOnce() runs once per document lifetime; mountFinancePageContent()
+ * runs per in-shell navigation and rebuilds only the page chrome + fragment.
+ * ------------------------------------------------------------------------- */
+
+let shellBootPromise = null;
+
+/**
+ * One-time finance shell boot: auth, app shell chrome, full modal set.
+ * Returns the workspace ctx, or null when redirecting to login.
+ */
+export function bootFinanceShellOnce() {
+    if (!shellBootPromise) {
+        shellBootPromise = (async () => {
+            const ctx = await bootFinanceApp({ page: 'shell' });
+            if (!ctx) return null;
+            mountAppShell({
+                activeRoute: 'fn-ledger',
+                moduleLabel: 'Finance-New',
+                pageLabel: 'Finance',
+                onApartmentChange: (id) => switchFinanceApartment(id),
+            });
+            await injectFinanceModals({ bankRecon: true });
+            wireInfoTips();
+            return ctx;
+        })().catch((err) => {
+            shellBootPromise = null;
+            throw err;
+        });
+    }
+    return shellBootPromise;
+}
+
+/**
+ * Per-navigation content mount: rebuild page chrome + fragment inside the
+ * persistent shell. Destroys outgoing Chart.js instances so reports charts do
+ * not leak across soft navigations.
+ */
+export async function mountFinancePageContent({ page, fragmentHtml } = {}) {
+    const host = document.getElementById('app-shell-page');
+    if (host) {
+        host.querySelectorAll('canvas').forEach((canvas) => {
+            try {
+                const chart = window.Chart?.getChart(canvas);
+                chart?.destroy();
+            } catch { /* ignore */ }
+        });
+    }
+
+    const meta = PAGE_META[page] || { title: 'Finance', subtitle: '', route: 'fn-ledger' };
+    document.documentElement.dataset.financePage = page || '';
+
+    const pageHtml = `${buildPageChrome(page, meta)}\n<div class="app-shell-page-body">${fragmentHtml}</div>`;
+    setAppShellPageContent(pageHtml);
+
+    document.querySelectorAll('#app-shell-page [id^="fn-subview-"]').forEach((el) => {
+        el.style.display = 'block';
+    });
+
+    await injectHeaderActions(meta);
+    placeReportsSettingsInHeader();
+
+    // Keep sidebar highlight + topbar labels in sync with the active page.
+    try {
+        const { setActiveNavRoute } = await import('../appShell/nav.js');
+        setActiveNavRoute?.(meta.route);
+    } catch { /* ignore */ }
+    const pageEl = document.getElementById('topbar-nav-page');
+    if (pageEl) pageEl.textContent = meta.title || 'Finance';
+    document.title = `${meta.title || 'Finance'} · CommunityHub`;
+
+    return meta;
+}
+
+export { buildPageChrome };

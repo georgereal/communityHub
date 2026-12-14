@@ -63,22 +63,12 @@ async function loadMasterCategories(db, apartmentId) {
 }
 
 async function boot(db, apartmentId) {
+    // Config + master categories only. Collection counts were dropped — they
+    // cost five count scans per cold boot and fed nothing but a legacy debug
+    // status string.
     const [config, categories] = await Promise.all([
         db.collection('finance_config').findOne(aptFilter(apartmentId)),
         loadMasterCategories(db, apartmentId),
-    ]);
-    const [
-        ledgerCount,
-        voucherCount,
-        bankImportCount,
-        duesCount,
-        nobrokerCount,
-    ] = await Promise.all([
-        db.collection('ledger_entries').countDocuments(aptFilter(apartmentId)),
-        db.collection('vouchers').countDocuments(aptFilter(apartmentId)),
-        db.collection('bank_imports').countDocuments(aptFilter(apartmentId)),
-        db.collection('dues_invoices').countDocuments(aptFilter(apartmentId)),
-        db.collection('nobroker_invoices').countDocuments(aptFilter(apartmentId)),
     ]);
 
     return {
@@ -94,13 +84,6 @@ async function boot(db, apartmentId) {
             chartOfAccounts: [],
             expensePlanItems: [],
             expensePlanRecurring: [],
-        },
-        counts: {
-            ledgerEntries: ledgerCount,
-            vouchers: voucherCount,
-            bankImports: bankImportCount,
-            duesInvoices: duesCount,
-            nobrokerInvoices: nobrokerCount,
         },
     };
 }
@@ -557,6 +540,107 @@ async function loadBilling(db, apartmentId) {
     return { duesInvoices, billingGroups, billingBatches };
 }
 
+// --- NoBroker column filter/sort engine --------------------------------------
+// The invoices-raised table is fully server-side: Mongo scopes the apartment
+// and applies the slim projection, then this layer applies the exact filter
+// expression semantics the client used to implement (ported verbatim) plus the
+// fixed sort and pagination. At hundreds-to-thousands of rows per apartment the
+// in-memory pass is trivially cheap, and it avoids translating the expression
+// grammar into lossy Mongo operators.
+
+const nbMonthLabel = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 7);
+    return d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+};
+
+const nbChargeAmount = (row, head) => {
+    const charges = row.charges && typeof row.charges === 'object' ? row.charges : {};
+    return parseFloat(charges[head]) || 0;
+};
+
+function nbColumnValue(row, key) {
+    if (key === 'billing_month') return nbMonthLabel(row.billing_month);
+    if (key === 'unit_number') return row.unit_number || '';
+    if (key === 'invoice_number') return row.invoice_number || '';
+    if (key === 'total_raised') return parseFloat(row.total_raised) || 0;
+    if (key === 'resident_name') return row.resident_name ? String(row.resident_name) : '';
+    if (key === 'occupancy_status') return row.occupancy_status || '';
+    if (key === 'start_period_date' || key === 'end_period_date' || key === 'invoice_date' || key === 'due_date') {
+        return row[key] || '';
+    }
+    if (key === 'source_file') return row.source_file || '';
+    if (key.startsWith('charge:')) return nbChargeAmount(row, key.slice('charge:'.length));
+    if (key.startsWith('raw:')) {
+        const field = key.slice('raw:'.length);
+        const v = row.raw?.[field];
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        if (v == null || v === '') return '';
+        const asNum = parseFloat(String(v).replace(/[,₹\s]/g, ''));
+        if (Number.isFinite(asNum) && String(v).trim() !== '') return asNum;
+        return String(v);
+    }
+    return row[key] ?? '';
+}
+
+/**
+ * Match typed filter against a cell — ported verbatim from the client.
+ * Numbers: `0`, `=0`, `>1000`, `>=500`, `<100`, `<=50`, `!=0`, `100-500`
+ * Text: case-insensitive contains (use `=` for exact).
+ */
+function nbMatchesFilter(expr, value) {
+    const raw = String(expr ?? '').trim();
+    if (!raw) return true;
+
+    const asNumber = (v) => {
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        const n = parseFloat(String(v ?? '').replace(/[,₹\s]/g, ''));
+        return Number.isFinite(n) ? n : null;
+    };
+
+    const range = raw.match(/^(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)$/);
+    if (range) {
+        const lo = parseFloat(range[1]);
+        const hi = parseFloat(range[2]);
+        const n = asNumber(value);
+        if (n == null) return false;
+        return n >= Math.min(lo, hi) && n <= Math.max(lo, hi);
+    }
+
+    const cmp = raw.match(/^(>=|<=|!=|<>|>|<|=)\s*(-?\d+(?:\.\d+)?)$/);
+    if (cmp) {
+        const op = cmp[1] === '<>' ? '!=' : cmp[1];
+        const target = parseFloat(cmp[2]);
+        const n = asNumber(value);
+        if (n == null) return false;
+        if (op === '>=') return n >= target;
+        if (op === '<=') return n <= target;
+        if (op === '>') return n > target;
+        if (op === '<') return n < target;
+        if (op === '!=') return n !== target;
+        return n === target;
+    }
+
+    // Bare number → equals (so "0" finds zeros)
+    if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
+        const target = parseFloat(raw);
+        const n = asNumber(value);
+        if (n == null) return false;
+        return Math.abs(n - target) < 0.0005;
+    }
+
+    const text = String(value ?? '').toLowerCase();
+    const q = raw.toLowerCase();
+    if (q.startsWith('=')) return text === q.slice(1).trim();
+    return text.includes(q);
+}
+
+const nbFixedSort = (a, b) =>
+    String(b.billing_month || '').localeCompare(String(a.billing_month || ''))
+    || String(a.unit_number || '').localeCompare(String(b.unit_number || ''), undefined, { numeric: true })
+    || String(a.invoice_number || '').localeCompare(String(b.invoice_number || ''));
+
 async function listNobroker(db, apartmentId, body = {}) {
     const unitNumber = String(body.unit_number || '').trim().toUpperCase();
     const filter = aptFilter(apartmentId);
@@ -564,15 +648,90 @@ async function listNobroker(db, apartmentId, body = {}) {
         const escaped = unitNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         filter.unit_number = { $regex: `^${escaped}$`, $options: 'i' };
     }
+    const col = db.collection('nobroker_invoices');
+    // raw_keys mode: distinct keys across raw snapshots + charge heads — powers
+    // the invoices-raised column picker without shipping any row data.
+    if (String(body.raw_keys || '') === '1') {
+        const [rawGrouped, chargeGrouped] = await Promise.all([
+            col.aggregate([
+                { $match: filter },
+                { $project: { keys: { $objectToArray: { $ifNull: ['$raw', {}] } } } },
+                { $unwind: '$keys' },
+                { $group: { _id: '$keys.k' } },
+                { $sort: { _id: 1 } },
+            ]).toArray(),
+            col.aggregate([
+                { $match: filter },
+                { $project: { keys: { $objectToArray: { $ifNull: ['$charges', {}] } } } },
+                { $unwind: '$keys' },
+                { $group: { _id: '$keys.k' } },
+                { $sort: { _id: 1 } },
+            ]).toArray(),
+        ]);
+        return {
+            rawKeys: rawGrouped.map((g) => g._id).filter(Boolean),
+            chargeHeads: chargeGrouped.map((g) => g._id).filter(Boolean),
+        };
+    }
+    // id mode: single row with raw — the row details modal lazy-fetch.
+    const rowId = String(body.id || '').trim();
+    if (rowId) {
+        const row = await col.findOne({ ...aptFilter(apartmentId), _id: rowId });
+        return { rows: row ? [row] : [], total: row ? 1 : 0, offset: 0, limit: 1 };
+    }
+
     const max = unitNumber ? 5000 : 500;
     const limit = Math.min(Math.max(Number(body.limit) || (unitNumber ? 2000 : 100), 1), max);
     const offset = Math.max(Number(body.offset) || 0, 0);
-    const col = db.collection('nobroker_invoices');
-    const [total, rows] = await Promise.all([
-        col.countDocuments(filter),
-        col.find(filter).sort({ billing_month: -1 }).skip(offset).limit(limit).toArray(),
-    ]);
-    return { rows, total, offset, limit };
+
+    // Column filters arrive as f_<colkey> entries in body.filters.
+    const filters = body.filters && typeof body.filters === 'object' ? body.filters : {};
+    const activeFilters = Object.entries(filters)
+        .map(([key, expr]) => [String(key), String(expr ?? '').trim()])
+        .filter(([, expr]) => expr);
+    const hasRawFilter = activeFilters.some(([key]) => key.startsWith('raw:'));
+
+    // Pivot drilldown handoff from the reports page.
+    const drill = {
+        charge: String(body.drill_charge || '').trim(),
+        month: String(body.drill_month || '').trim(),
+        from: String(body.drill_from || '').trim(),
+        to: String(body.drill_to || '').trim(),
+    };
+    const drillActive = drill.charge || drill.month || drill.from || drill.to;
+
+    const includeRaw = String(body.include_raw || '') === '1';
+    const needRaw = includeRaw || hasRawFilter;
+    const projection = needRaw ? undefined : { raw: 0 };
+
+    // One code path for all cases: scan the apartment's rows in memory (slim
+    // projection keeps this small), apply drilldown + expression filters, sort
+    // with the exact fixed ordering, then slice. Mongo can't replicate the
+    // numeric-aware unit collation, and the scan is a few ms at this scale.
+    const all = await col.find(filter, { projection }).sort({ billing_month: -1 }).toArray();
+    const total = all.length;
+    let list = all;
+    if (drillActive) {
+        list = list.filter((row) => {
+            const month = String(row.billing_month || '').slice(0, 7);
+            if (drill.month && month !== drill.month) return false;
+            if (drill.from && month < drill.from) return false;
+            if (drill.to && month > drill.to) return false;
+            if (drill.charge && nbChargeAmount(row, drill.charge) === 0) return false;
+            return true;
+        });
+    }
+    if (activeFilters.length) {
+        list = list.filter((row) =>
+            activeFilters.every(([key, expr]) => nbMatchesFilter(expr, nbColumnValue(row, key))),
+        );
+    }
+    list.sort(nbFixedSort);
+    const filteredTotal = list.length;
+    const sumRaised = list.reduce((sum, row) => sum + (parseFloat(row.total_raised) || 0), 0);
+    const rows = list.slice(offset, offset + limit);
+    if (!needRaw) rows.forEach((row) => { delete row.raw; });
+    return { rows, total, filteredTotal, sumRaised, offset, limit };
 }
 
 export async function runFinanceMongoRead(action, { db, apartmentId, body = {} }) {

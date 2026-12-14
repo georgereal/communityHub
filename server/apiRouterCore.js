@@ -9,7 +9,7 @@ export async function invokeApiRoute(req, res, definition, handler) {
     req.query = { ...parseQuery(req.url || ''), ...(req.query || {}) };
     res.setHeader('Cache-Control', 'no-store');
     await readBody(req);
-    await handler(req, attachResponseHelpers(res));
+    await handler(req, attachResponseHelpers(res, req));
 }
 
 export async function routeApiWithHandlers(req, res, pathname, handlers) {

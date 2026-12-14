@@ -58,7 +58,15 @@ function snapshotFromState(s) {
         billingGroups: s.billingLoaded ? s.billingGroups : null,
         billingBatches: s.billingLoaded ? s.billingBatches : null,
         billingLoaded: !!s.billingLoaded,
-        nobrokerInvoices: s.nobrokerLoaded ? s.nobrokerInvoices : null,
+        // raw is lazy-loaded on demand (details modal / raw columns) and must
+        // not be session-cached — it's the bulk of the row payload.
+        nobrokerInvoices: s.nobrokerLoaded && Array.isArray(s.nobrokerInvoices)
+            ? s.nobrokerInvoices.map((r) => {
+                if (!r || typeof r !== 'object' || r.raw == null) return r;
+                const { raw, ...rest } = r;
+                return rest;
+            })
+            : null,
         nobrokerTotal: s.nobrokerTotal,
         nobrokerLoaded: !!s.nobrokerLoaded,
         reportAnalytics: s.reportAnalytics,

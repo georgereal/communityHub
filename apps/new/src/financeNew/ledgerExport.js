@@ -1,7 +1,6 @@
 /**
  * Finance-New — export filtered ledger rows to Excel via server export (same filters as list).
  */
-import ExcelJS from 'exceljs';
 import { getActiveLedgerTxns } from './ledgerBalance.js';
 import {
     ledgerHasActiveFilters,
@@ -76,6 +75,7 @@ export async function exportLedgerExcel() {
         return true;
     });
 
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Ledger');
     ws.addRow(headers);

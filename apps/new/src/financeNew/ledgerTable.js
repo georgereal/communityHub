@@ -474,6 +474,15 @@ const ensureLedgerColumnsSlotWired = () => {
         const input = e.target.closest('[data-ledger-column-toggle]');
         if (!input || !slot.contains(input)) return;
         applyLedgerColumnToggle(input.dataset.ledgerColumnToggle, input.checked);
+        // Passbook-order reordering needs every statement line (same-day peer
+        // counts) — the one feature the slim row enrichment can't serve, so the
+        // imports pack lazy-loads here instead of on every page load.
+        if (input.dataset.ledgerColumnToggle === 'rowOrder' && input.checked) {
+            import('./load.js').then(({ reloadFinancePacks }) =>
+                reloadFinancePacks(['bank'], { force: false }).then(() => {
+                    if (typeof window.renderCashLedger === 'function') window.renderCashLedger();
+                }));
+        }
     });
 };
 
@@ -923,11 +932,17 @@ const renderLedgerRow = (raw, {
       <td class="bank-recon-table__cell bank-recon-table__cell--bills">${linkedBillsCell}</td>
       <td class="bank-recon-table__cell bank-recon-table__cell--actions">
         <div class="bank-recon-row-actions">
-          <button type="button" class="btn btn-outline btn--small btn--icon ledger-cash-float-btn${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? ' ledger-cash-float-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.is_cash_float ? 'Remove from Petty Cash float buckets' : (t.exclude_from_cash_float ? 'Add back to Petty Cash float buckets' : 'Mark as cash float (Petty Cash funding)')}" aria-label="Cash float">${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? '<i class="fa-solid fa-wallet" aria-hidden="true"></i>' : '<i class="fa-regular fa-wallet" aria-hidden="true"></i>'}</button>
-          <button type="button" class="btn btn-outline btn--small btn--icon ledger-exclude-btn ${t.exclude_from_reports ? 'ledger-exclude-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.exclude_from_reports ? 'Include back in reports' : 'Omit from reports (stays in ledger + bank balance)'}" aria-label="Toggle report exclusion">${t.exclude_from_reports ? '<i class="fa-solid fa-eye-slash" aria-hidden="true"></i>' : '<i class="fa-solid fa-eye" aria-hidden="true"></i>'}</button>
           <button type="button" class="btn btn-outline btn--small btn--icon ledger-bill-btn" data-cap="accounts.bills_enter" data-txn="${t.id}" title="Bill / receipt — create, link, or edit" aria-label="Bill or receipt"><i class="fa-solid fa-file-invoice" aria-hidden="true"></i></button>
           <button type="button" class="btn btn-outline btn--small btn--icon" data-cap="accounts.edit" onclick="window.editTxn('${t.id}')" title="Edit ledger line" aria-label="Edit"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
-          <button type="button" class="btn btn-outline btn--small btn--icon btn--danger" data-cap="accounts.delete" onclick="window.delTxn('${t.id}')" title="Delete" aria-label="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-outline btn--small btn--icon ledger-row-extra ledger-row-extra--cf ledger-cash-float-btn${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? ' ledger-cash-float-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.is_cash_float ? 'Remove from Petty Cash float buckets' : (t.exclude_from_cash_float ? 'Add back to Petty Cash float buckets' : 'Mark as cash float (Petty Cash funding)')}" aria-label="Cash float">${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? '<i class="fa-solid fa-wallet" aria-hidden="true"></i>' : '<i class="fa-regular fa-wallet" aria-hidden="true"></i>'}</button>
+          <button type="button" class="btn btn-outline btn--small btn--icon ledger-row-extra ledger-row-extra--omit ledger-exclude-btn${t.exclude_from_reports ? ' ledger-exclude-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" title="${t.exclude_from_reports ? 'Include back in reports' : 'Omit from reports (stays in ledger + bank balance)'}" aria-label="Omit from reports">${t.exclude_from_reports ? '<i class="fa-solid fa-eye-slash" aria-hidden="true"></i>' : '<i class="fa-solid fa-eye" aria-hidden="true"></i>'}</button>
+          <button type="button" class="btn btn-outline btn--small btn--icon ledger-row-extra ledger-row-extra--del" data-cap="accounts.delete" onclick="window.delTxn('${t.id}')" title="Delete ledger line" aria-label="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-outline btn--small btn--icon" data-ledger-menu-toggle="${t.id}" title="More actions" aria-label="More actions" aria-haspopup="menu"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+          <div class="fdoc-attach-menu ledger-row-menu" hidden role="menu">
+            <button type="button" class="fdoc-attach-menu__item ledger-cash-float-btn${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? ' ledger-cash-float-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" role="menuitem" title="${t.is_cash_float ? 'Remove from Petty Cash float buckets' : (t.exclude_from_cash_float ? 'Add back to Petty Cash float buckets' : 'Mark as cash float (Petty Cash funding)')}">${t.is_cash_float || (isBankPettyFunding(t) && !t.exclude_from_cash_float) ? '<i class="fa-solid fa-wallet" aria-hidden="true"></i>' : '<i class="fa-regular fa-wallet" aria-hidden="true"></i>'} ${t.is_cash_float ? 'Remove cash float' : (t.exclude_from_cash_float ? 'Add back to cash float' : 'Mark as cash float')}</button>
+            <button type="button" class="fdoc-attach-menu__item ledger-exclude-btn ${t.exclude_from_reports ? 'ledger-exclude-btn--on' : ''}" data-cap="accounts.edit" data-txn="${t.id}" role="menuitem" title="${t.exclude_from_reports ? 'Include back in reports' : 'Omit from reports (stays in ledger + bank balance)'}">${t.exclude_from_reports ? '<i class="fa-solid fa-eye-slash" aria-hidden="true"></i>' : '<i class="fa-solid fa-eye" aria-hidden="true"></i>'} ${t.exclude_from_reports ? 'Include in reports' : 'Omit from reports'}</button>
+            <button type="button" class="fdoc-attach-menu__item fdoc-attach-menu__item--danger" data-cap="accounts.delete" onclick="window.delTxn('${t.id}')" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Delete</button>
+          </div>
         </div>
       </td>
     </tr>`;
@@ -1165,7 +1180,7 @@ export const renderEditableLedgerRows = (txns, { formatTxnDetail }) => {
                 <th class="bank-recon-table__th--date">${renderExcelColHeader('Date', { filterKey: 'date', sortField: 'date' })}</th>
                 <th class="bank-recon-table__th--desc">${renderExcelColHeader('Description', { filterKey: 'description', sortField: 'description' })}</th>
                 <th class="bank-recon-table__th--num">${renderExcelColHeader('Amount', { filterKey: 'amount', sortField: 'amount', align: 'right' })}</th>
-                ${visibleColumns.passbookBalance ? `<th class="bank-recon-table__th--num"${passbookHeaderHint}>${renderExcelColHeader('Passbook / calc', { filterKey: 'passbook', sortField: 'passbook', align: 'right' })}</th>` : ''}
+                ${visibleColumns.passbookBalance ? `<th class="bank-recon-table__th--num bank-recon-table__th--passbook"${passbookHeaderHint}>${renderExcelColHeader('Passbook / calc', { filterKey: 'passbook', sortField: 'passbook', align: 'right' })}</th>` : ''}
                 <th class="bank-recon-table__th--type">${renderExcelColHeader('Type', { filterKey: 'type', sortField: 'type' })}</th>
                 <th class="bank-recon-table__th--classify">${renderExcelColHeader('Category / vendor', { filterKey: 'cat', sortField: 'cat' })}</th>
                 ${visibleColumns.wallet ? `<th class="bank-recon-table__th--ledger">${renderExcelColHeader('Ledger', { filterKey: 'wallet', sortField: 'wallet' })}</th>` : ''}
@@ -1512,7 +1527,26 @@ const applyBulkToSelected = () => {
 
 const LEDGER_EVENTS_VERSION = 'ledger-events-v11';
 
+const closeLedgerRowMenus = () => {
+    document.querySelectorAll('#fn-cash-ledger-items .ledger-row-menu:not([hidden])').forEach((menu) => {
+        menu.hidden = true;
+    });
+};
+
+let ledgerRowMenuGlobalWired = false;
+const wireLedgerRowMenuGlobal = () => {
+    if (ledgerRowMenuGlobalWired) return;
+    ledgerRowMenuGlobalWired = true;
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.ledger-row-menu') && !e.target.closest('[data-ledger-menu-toggle]')) closeLedgerRowMenus();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeLedgerRowMenus();
+    });
+};
+
 export const wireLedgerTableEvents = () => {
+    wireLedgerRowMenuGlobal();
     syncLedgerBulkBar();
 
     const list = document.getElementById('fn-cash-ledger-items');
@@ -1542,6 +1576,39 @@ export const wireLedgerTableEvents = () => {
     list._ledgerOnClick = async (e) => {
         if (e.target.closest('.ledger-move-step')) {
             e.stopPropagation();
+        }
+
+        const descText = e.target.closest('.ledger-desc-text');
+        if (descText) {
+            descText.classList.toggle('ledger-desc-text--open');
+            return;
+        }
+
+        const menuToggle = e.target.closest('[data-ledger-menu-toggle]');
+        if (menuToggle) {
+            e.preventDefault();
+            e.stopPropagation();
+            const menu = menuToggle.closest('.bank-recon-row-actions')?.querySelector('.ledger-row-menu');
+            if (!menu) return;
+            if (!menu.hidden) {
+                menu.hidden = true;
+                return;
+            }
+            closeLedgerRowMenus();
+            menu.hidden = false;
+            const r = menuToggle.getBoundingClientRect();
+            const menuW = menu.offsetWidth || 210;
+            const menuH = menu.offsetHeight || 140;
+            const left = Math.max(8, Math.min(r.right - menuW, window.innerWidth - menuW - 8));
+            const top = (r.bottom + menuH + 8 > window.innerHeight && r.top - menuH - 4 > 8)
+                ? r.top - menuH - 4
+                : r.bottom + 4;
+            menu.style.left = `${left}px`;
+            menu.style.top = `${top}px`;
+            return;
+        }
+        if (e.target.closest('.ledger-row-menu')) {
+            closeLedgerRowMenus();
         }
 
         const catEditId = e.target.closest('[data-ledger-cat-edit]')?.dataset?.ledgerCatEdit;
@@ -1724,9 +1791,9 @@ const populateBulkCategorySelect = () => {
 
 export const initLedgerBulkBar = () => {
     populateBulkCategorySelect();
-    if (document.body.dataset.ledgerBulkBarWired === '1') return;
-    document.body.dataset.ledgerBulkBarWired = '1';
-
+    // Finance shell: the bulk bar and ledger table are fragment DOM, rebuilt on
+    // every visit — the direct bindings below must re-run per mount. Only the
+    // document-level dismiss delegation stays once-per-document.
     if (!document.body.dataset.ledgerClassifyDismissWired) {
         document.body.dataset.ledgerClassifyDismissWired = '1';
         document.addEventListener('click', (e) => {

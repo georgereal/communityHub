@@ -843,12 +843,8 @@
 #ledger-table-shell {
   display: flex;
   flex-direction: column;
-  resize: vertical;
-  overflow: auto; /* horizontal scroll when optional columns widen the table */
+  overflow: visible; /* scroll happens at page level, never inside the table */
   flex: 1 1 auto;
-  min-height: 320px;
-  height: auto;
-  max-height: none;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: #fff;
@@ -865,18 +861,42 @@
   display: none !important;
 }
 
-/* Grow past the viewport instead of crushing Description when optional cols are on */
+/* Fit the viewport: auto layout + wrapping cells, scrolling stays at page level */
 .bank-recon-table.bank-recon-table--ledger {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  /* Fixed layout: column widths come from the th pins exactly, content can
+     never force a column wider — long narrations ellipsis instead. */
   table-layout: fixed;
 }
 
-.bank-recon-table--ledger .bank-recon-table__th--desc,
+.bank-recon-table--ledger th.bank-recon-table__th--desc,
+.bank-recon-table--ledger td.bank-recon-table__cell--desc {
+  /* width auto in fixed layout — shares viewport slack equally with the
+     classify column. */
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.bank-recon-table--ledger .bank-recon-table__cell--desc .ledger-desc-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  cursor: pointer;
+}
+
+.bank-recon-table--ledger .bank-recon-table__cell--desc .ledger-desc-text--open {
+  white-space: pre-wrap;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+/* Bank narrations carry long unbreakable tokens (UTR/UPI refs) — wrap them anywhere
+   so the column can compress instead of forcing the table past the viewport. */
 .bank-recon-table--ledger .bank-recon-table__cell--desc {
-  width: 16rem;
-  min-width: 16rem;
-  max-width: 22rem;
+  overflow-wrap: anywhere;
 }
 
 .bank-recon-table--ledger .bank-recon-table__th--ledger,
@@ -940,8 +960,84 @@
   flex-wrap: nowrap;
 }
 
+/* Narrow desktops: relax the rigid per-column pins so the table fits the
+   viewport instead of overflowing. Amount columns keep their content width
+   (tabular numerals); the savings come from passbook/date/type. */
+@media (min-width: 768px) and (max-width: 1150px) {
+  .bank-recon-table--ledger th.bank-recon-table__th--passbook,
+  .bank-recon-table--ledger td.bank-recon-table__cell--passbook {
+    width: 6.25rem;
+    min-width: 6.25rem;
+    max-width: 6.25rem;
+    font-size: 0.78rem;
+  }
+
+  .bank-recon-table--ledger th.bank-recon-table__th--date,
+  .bank-recon-table--ledger td.bank-recon-table__cell--date,
+  .bank-recon-table--ledger th.bank-recon-table__th--type,
+  .bank-recon-table--ledger td.bank-recon-table__cell--type {
+    width: 4.5rem;
+    min-width: 4.5rem;
+    max-width: 4.5rem;
+  }
+
+  .bank-recon-table--ledger .bank-recon-table__cell--type .bank-recon-type-badge,
+  .bank-recon-table--ledger .bank-recon-table__cell--type .ledger-txn-chip {
+    font-size: 0.66rem;
+    padding-left: 0.3rem;
+    padding-right: 0.3rem;
+  }
+
+}
+
+/* Row actions are compact (bill + edit + overflow menu) — release the wide pin. */
+.bank-recon-table--ledger th.bank-recon-table__th--actions,
+.bank-recon-table--ledger td.bank-recon-table__cell--actions {
+  width: 7.25rem;
+  min-width: 0;
+  max-width: none;
+}
+
+/* Extra row actions stay in the ⋮ menu at narrow widths and step inline as
+   the viewport widens — the column pin grows to match the visible count. */
+.bank-recon-table--ledger .ledger-row-extra {
+  display: none;
+}
+
+@media (min-width: 1151px) {
+  .bank-recon-table--ledger .ledger-row-extra--cf {
+    display: inline-flex;
+  }
+
+  .bank-recon-table--ledger th.bank-recon-table__th--actions,
+  .bank-recon-table--ledger td.bank-recon-table__cell--actions {
+    width: 9.25rem;
+  }
+}
+
+@media (min-width: 1440px) {
+  .bank-recon-table--ledger .ledger-row-extra--omit,
+  .bank-recon-table--ledger .ledger-row-extra--del {
+    display: inline-flex;
+  }
+
+  .bank-recon-table--ledger th.bank-recon-table__th--actions,
+  .bank-recon-table--ledger td.bank-recon-table__cell--actions {
+    width: 13.25rem;
+  }
+}
+
+.bank-recon-table--ledger th.bank-recon-table__th--classify,
+.bank-recon-table--ledger td.bank-recon-table__cell--classify {
+  /* width auto in fixed layout — absorbs whatever horizontal slack the
+     viewport leaves after the pinned columns. */
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
 .bank-recon-table--ledger .bank-recon-table__cell--classify {
-  overflow: visible;
+  overflow-wrap: anywhere;
 }
 
 .bank-recon-table--ledger tr.ledger-txn-row--classify-open {

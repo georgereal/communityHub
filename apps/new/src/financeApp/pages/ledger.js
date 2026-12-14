@@ -3,6 +3,7 @@
  * Data: ledger + bank (+ billing for allocations). KPIs from ledger/summary — not voucher aggregates.
  */
 import fragmentHtml from '../html/ledger.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -13,25 +14,14 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({
-            page: 'ledger',
-            fragmentHtml,
-            withModals: true,
-        });
-        if (!ctx) return;
-
-        setStatus('Loading ledger…');
+                setStatus('Loading ledger…');
         const { loadAccountsLedger, reloadFinancePacks } = await import('../../financeNew/load.js');
         // Ledger, billing invoices (allocation display), and KPI summary are
         // independent — fetch them concurrently; boot dedupes the shared
         // /api/finance/boot round-trip.
         const ledgerLoad = loadAccountsLedger();
-        // Maintenance collection allocations need billing invoices in classic state.
-        const billingLoad = reloadFinancePacks(['billing'], { force: false });
         const summaryLoad = Promise.all([
             import('../../financeNew/api.js'),
             import('../../financeNew/ledgerSummaryUi.js'),
@@ -52,7 +42,6 @@ async function main() {
         } = await import('../../financeNew/finances.js');
 
         await ledgerLoad;
-        await billingLoad;
         const summaryOk = await summaryLoad;
 
         // Ledger table / bulk bar wiring (MPA chrome already applied above).
@@ -89,4 +78,3 @@ async function main() {
     }
 }
 
-void main();

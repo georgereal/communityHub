@@ -601,7 +601,7 @@ export async function disconnectServiceAccount(provider) {
     }
     const apartment_id = portalState.access?.activeApartmentId;
 
-    const res = await fetch('/api/oauth-service', {
+    const res = await fetch('/api/integrations/spreadsheet/oauth-service', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -619,7 +619,7 @@ async function completeServiceAccountGoogleCallback(code) {
     const pending = JSON.parse(pendingRaw);
     const verifier = sessionStorage.getItem(PKCE_VERIFIER_KEY);
 
-    const res = await fetch('/api/oauth-service', {
+    const res = await fetch('/api/integrations/spreadsheet/oauth-service', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',

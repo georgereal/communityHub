@@ -9,9 +9,6 @@ The original CommunityHub SPA (Supabase Postgres, single-page app) lives here fo
 | Path | Purpose |
 |------|---------|
 | `src/` | Classic SPA modules (also re-exported via `@classic` alias for shared helpers) |
-| `api/` | Legacy Postgres handlers kept for reference only; they are not mounted by the production server |
-| `sql/` | Supabase SQL migrations used by classic |
-| `index.html` | Classic SPA entry (local/archive only) |
 
 ## Local dev (optional)
 

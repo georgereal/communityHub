@@ -2,6 +2,7 @@
  * Finance MPA — Expense plan
  */
 import fragmentHtml from '../html/expense-plan.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -12,14 +13,9 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({ page: 'expense-plan', fragmentHtml, withModals: true });
-        if (!ctx) return;
-
-        setStatus('Loading expense plan…');
+                setStatus('Loading expense plan…');
         const { loadAccountsExpensePlan } = await import('../../financeNew/load.js');
         await loadAccountsExpensePlan();
 
@@ -40,4 +36,3 @@ async function main() {
     }
 }
 
-void main();

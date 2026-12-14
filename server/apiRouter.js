@@ -7,12 +7,6 @@ import identityApi from '../apps/new/api/identity-router.js';
 import storageApi from '../apps/new/api/storage.js';
 import passbookWebhookApi from '../apps/new/api/passbook-webhook.js';
 import billParseWebhookApi from '../apps/new/api/bill-parse-webhook.js';
-import legacyExternalConnectionsApi from '../apps/new/api/external-connections.js';
-import legacyPassbookJobsApi from '../apps/new/api/passbook-jobs.js';
-import legacyPassbookParseApi from '../apps/new/api/passbook-parse.js';
-import legacyExternalProxyApi from '../apps/new/api/external-proxy.js';
-import legacyOauthMicrosoftApi from '../packages/server/oauth-microsoft.js';
-import legacyOauthServiceApi from '../packages/server/oauth-service.js';
 import { routeApiWithHandlers } from './apiRouterCore.js';
 
 const API_HANDLERS = Object.freeze({
@@ -25,12 +19,6 @@ const API_HANDLERS = Object.freeze({
     storage: storageApi,
     passbookWebhook: passbookWebhookApi,
     billParseWebhook: billParseWebhookApi,
-    legacyExternalConnections: legacyExternalConnectionsApi,
-    legacyPassbookJobs: legacyPassbookJobsApi,
-    legacyPassbookParse: legacyPassbookParseApi,
-    legacyExternalProxy: legacyExternalProxyApi,
-    legacyOauthMicrosoft: legacyOauthMicrosoftApi,
-    legacyOauthService: legacyOauthServiceApi,
 });
 
 export async function routeApi(req, res, pathname) {

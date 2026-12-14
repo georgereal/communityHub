@@ -312,7 +312,7 @@ const txnMovement = (t) => {
 const isBankTxn = (t) => String(t?.wallet || '').toUpperCase() === 'BANK';
 const isActiveLedgerTxn = (t) => !t?.excluded_from_ledger;
 
-async function markLedgerBalanceDirty(db, apartmentId, fromDate = null) {
+async function markLedgerBalanceDirty(db, apartmentId, fromDate = null, { recalc = true } = {}) {
     const cfg = await ensureConfig(db, apartmentId);
     const prev = cfg.ledgerBalance || {};
     const next = {
@@ -322,7 +322,17 @@ async function markLedgerBalanceDirty(db, apartmentId, fromDate = null) {
         updated_at: nowIso(),
     };
     await saveConfig(db, apartmentId, { ledgerBalance: next });
-    return next;
+    if (!recalc) return next;
+    // Balances are maintained inline: the recalc is incremental (seeds from the
+    // last trusted row before dirtyFromDate), so a mutation only rewrites the
+    // rows after its change point. The dirty flag survives only when recalc
+    // cannot run at all (e.g. opening balance not set yet).
+    try {
+        const result = await recalculateLedgerBalances(db, apartmentId, {});
+        return result.ledgerBalance || next;
+    } catch {
+        return next;
+    }
 }
 
 /**
@@ -611,7 +621,7 @@ async function saveTransaction(db, apartmentId, body) {
             .some((k) => beforeBal[k] !== afterBal[k]);
     const touchesBankLedger = isBankTxn(doc) || isBankTxn(existing);
     let ledgerBalance = null;
-    if (balanceFieldsChanged && touchesBankLedger) {
+    if (balanceFieldsChanged && touchesBankLedger && !body._deferRecalc) {
         ledgerBalance = await markLedgerBalanceDirty(
             db,
             apartmentId,
@@ -655,18 +665,22 @@ async function deleteTransaction(db, apartmentId, body) {
     );
     await db.collection('ledger_entries').deleteOne({ _id: String(id), ...apt(apartmentId) });
     let ledgerBalance = null;
-    if (existing && isBankTxn(existing) && isActiveLedgerTxn(existing)) {
+    if (existing && isBankTxn(existing) && isActiveLedgerTxn(existing) && !body._deferRecalc) {
         ledgerBalance = await markLedgerBalanceDirty(db, apartmentId, existing.date);
     }
-    return { ok: true, ledgerBalance };
+    return { ok: true, ledgerBalance, deletedDate: existing?.date || null, wasBank: !!(existing && isBankTxn(existing) && isActiveLedgerTxn(existing)) };
 }
 
 async function deleteTransactions(db, apartmentId, body) {
     const ids = [...new Set((body.transaction_ids || []).filter(Boolean))];
+    let dirtyFrom = null;
     for (const id of ids) {
         // eslint-disable-next-line no-await-in-loop
-        await deleteTransaction(db, apartmentId, { transaction_id: id });
+        const res = await deleteTransaction(db, apartmentId, { transaction_id: id, _deferRecalc: true });
+        if (res?.wasBank) dirtyFrom = minDay(dirtyFrom, res.deletedDate);
     }
+    // Single incremental recalc from the earliest deleted BANK row.
+    if (dirtyFrom) await markLedgerBalanceDirty(db, apartmentId, dirtyFrom);
     return { ok: true, deleted: ids.length };
 }
 
@@ -1004,7 +1018,7 @@ async function saveBankOpeningBalance(db, apartmentId, body) {
     bank.opening_balance_date = body.date;
     bank.updated_at = nowIso();
     await saveConfig(db, apartmentId, { bankAccount: bank });
-    await markLedgerBalanceDirty(db, apartmentId, body.date);
+    await markLedgerBalanceDirty(db, apartmentId, body.date, { recalc: false });
     const ledgerResult = await recalculateLedgerBalances(db, apartmentId, { full: true });
     await recalculateBankStatementBalances(db, apartmentId);
     return { ok: true, ledgerBalance: ledgerResult.ledgerBalance, config: ledgerResult.config };
@@ -1242,7 +1256,6 @@ async function reorderBankStatementLines(db, apartmentId, body) {
         const dates = (body.updates || []).map((u) => u.line_date || u.date).filter(Boolean);
         const fromDate = dates.length ? dates.reduce((a, b) => (a < b ? a : b)) : null;
         await markLedgerBalanceDirty(db, apartmentId, fromDate);
-        await recalculateLedgerBalances(db, apartmentId, {});
     }
     return { ok: true };
 }
@@ -1276,6 +1289,7 @@ async function createTxnFromBankLine(db, apartmentId, userId, body) {
             vendor_name: body.vendor_name || null,
             exclude_from_reports: body.exclude_from_reports === true,
         },
+        _deferRecalc: body._deferRecalc === true,
     });
     await matchBankLine(db, apartmentId, userId, {
         line_id: body.line_id,
@@ -1289,6 +1303,7 @@ async function createTxnsFromBankLines(db, apartmentId, userId, body) {
     const results = [];
     let posted = 0;
     let failed = 0;
+    let dirtyFrom = null;
     for (const row of rows) {
         try {
             const hit = await findLine(db, apartmentId, row.line_id);
@@ -1298,14 +1313,17 @@ async function createTxnsFromBankLines(db, apartmentId, userId, body) {
                 continue;
             }
             // eslint-disable-next-line no-await-in-loop
-            const r = await createTxnFromBankLine(db, apartmentId, userId, row);
+            const r = await createTxnFromBankLine(db, apartmentId, userId, { ...row, _deferRecalc: true });
             posted += 1;
+            dirtyFrom = minDay(dirtyFrom, hit.line.line_date);
             results.push({ line_id: row.line_id, ok: true, txnId: r.txnId });
         } catch (err) {
             failed += 1;
             results.push({ line_id: row.line_id, ok: false, error: err.message });
         }
     }
+    // One incremental recalc for the whole batch instead of one per posted line.
+    if (dirtyFrom) await markLedgerBalanceDirty(db, apartmentId, dirtyFrom);
     return { ok: true, posted, failed, results };
 }
 
@@ -2470,11 +2488,14 @@ async function tableWrite(db, apartmentId, body) {
     if (table === 'transactions') {
         if (op === 'insert' || op === 'upsert') {
             const out = [];
+            let dirtyFrom = null;
             for (const row of rows) {
                 // eslint-disable-next-line no-await-in-loop
-                const res = await saveTransaction(db, apartmentId, { transaction: row });
+                const res = await saveTransaction(db, apartmentId, { transaction: row, _deferRecalc: true });
+                if ((row.wallet || '').toUpperCase() === 'BANK') dirtyFrom = minDay(dirtyFrom, row.date);
                 out.push(res.transaction);
             }
+            if (dirtyFrom) await markLedgerBalanceDirty(db, apartmentId, dirtyFrom);
             return { ok: true, data: out };
         }
         if (op === 'delete') {
@@ -2730,6 +2751,142 @@ async function tableWrite(db, apartmentId, body) {
     throw Object.assign(new Error(`tableWrite unsupported: ${table}/${op}`), { status: 400 });
 }
 
+
+/**
+ * Rename a category or sub-category string everywhere it is embedded.
+ * Categories are plain strings (no foreign keys), so a rename is a coordinated
+ * bulk find-and-replace:
+ *   kind=category    — match cat === category, replace with newCategory
+ *   kind=subcategory — match cat === category AND sub_category === name,
+ *                      replace with newCategory/newName (move + rename in one)
+ * Covers: ledger_entries, vouchers, and the config arrays (subCategories,
+ * classificationRules, expensePlanItems, expensePlanRecurring).
+ */
+async function renameFinanceCategoryValue(db, apartmentId, body) {
+    const kind = body.kind === 'subcategory' ? 'subcategory' : 'category';
+    const category = String(body.category || '').trim();
+    const newCategory = String(body.newCategory || body.new_category || '').trim();
+    if (!category) throw Object.assign(new Error('Current category is required.'), { status: 400 });
+    if (!newCategory) throw Object.assign(new Error('New category is required.'), { status: 400 });
+    const name = kind === 'subcategory' ? String(body.name || '').trim() : null;
+    const newName = kind === 'subcategory' ? String(body.newName || body.new_name || '').trim() : null;
+    if (kind === 'subcategory' && !name) throw Object.assign(new Error('Current sub-category is required.'), { status: 400 });
+    if (kind === 'subcategory' && !newName) throw Object.assign(new Error('New sub-category name is required.'), { status: 400 });
+
+    const unchanged = kind === 'category'
+        ? category === newCategory
+        : category === newCategory && name === newName;
+    if (unchanged) throw Object.assign(new Error('Nothing to change — old and new values are the same.'), { status: 400 });
+
+    const scope = apt(apartmentId);
+    const counts = {};
+
+    // 1. Documents: ledger entries + vouchers
+    const docFilter = kind === 'category'
+        ? { cat: category }
+        : { cat: category, sub_category: name };
+    const docPatch = kind === 'category'
+        ? { cat: newCategory }
+        : { cat: newCategory, sub_category: newName };
+    for (const coll of ['ledger_entries', 'vouchers']) {
+        const res = await db.collection(coll).updateMany(
+            { ...scope, ...docFilter },
+            { $set: { ...docPatch, updated_at: nowIso() } },
+        );
+        counts[coll] = res.modifiedCount || 0;
+    }
+
+    // 2. Config arrays — subCategories list itself + rules/plans that embed the strings
+    const cfg = await ensureConfig(db, apartmentId);
+    const patch = {};
+    let subcatsChanged = 0;
+    let rulesChanged = 0;
+    let plansChanged = 0;
+
+    // subCategories master list
+    const subcats = [...(cfg.subCategories || [])];
+    if (kind === 'category') {
+        for (const sc of subcats) {
+            if (sc.category === category) { sc.category = newCategory; subcatsChanged += 1; }
+        }
+    } else {
+        const target = subcats.find((sc) => sc.category === newCategory && sc.name === newName);
+        const source = subcats.find((sc) => sc.category === category && sc.name === name);
+        if (source) {
+            if (target && target !== source) {
+                // target already exists — merge: drop the source entry, keep the target
+                target.use_count = (target.use_count || 0) + (source.use_count || 0);
+                subcats.splice(subcats.indexOf(source), 1);
+            } else {
+                source.category = newCategory;
+                source.name = newName;
+            }
+            subcatsChanged += 1;
+        }
+    }
+    // Dedupe identical (category, name) pairs created by a category merge
+    const seen = new Set();
+    const deduped = [];
+    for (const sc of subcats) {
+        const key = `${sc.category}::${sc.name}`.toLowerCase();
+        if (seen.has(key)) {
+            const kept = deduped.find((x) => `${x.category}::${x.name}`.toLowerCase() === key);
+            if (kept) kept.use_count = (kept.use_count || 0) + (sc.use_count || 0);
+            subcatsChanged += 1;
+            continue;
+        }
+        seen.add(key);
+        deduped.push(sc);
+    }
+    if (subcatsChanged) patch.subCategories = deduped;
+
+    // classificationRules use `category`/`sub_category`
+    const mapRule = (r) => {
+        if (kind === 'category' && r.category === category) {
+            rulesChanged += 1;
+            return { ...r, category: newCategory };
+        }
+        if (kind === 'subcategory' && r.category === category && r.sub_category === name) {
+            rulesChanged += 1;
+            return { ...r, category: newCategory, sub_category: newName };
+        }
+        return r;
+    };
+    if (Array.isArray(cfg.classificationRules) && cfg.classificationRules.length) {
+        const rules = cfg.classificationRules.map(mapRule);
+        if (rulesChanged) patch.classificationRules = rules;
+    }
+
+    // expensePlanItems + expensePlanRecurring use `cat`/`sub_category`
+    const mapPlan = (r) => {
+        if (kind === 'category' && r.cat === category) {
+            plansChanged += 1;
+            return { ...r, cat: newCategory };
+        }
+        if (kind === 'subcategory' && r.cat === category && r.sub_category === name) {
+            plansChanged += 1;
+            return { ...r, cat: newCategory, sub_category: newName };
+        }
+        return r;
+    };
+    for (const field of ['expensePlanItems', 'expensePlanRecurring']) {
+        if (!Array.isArray(cfg[field]) || !cfg[field].length) continue;
+        const before = plansChanged;
+        const list = cfg[field].map(mapPlan);
+        if (plansChanged > before) patch[field] = list;
+    }
+
+    let config = null;
+    if (Object.keys(patch).length) {
+        config = await saveConfig(db, apartmentId, patch);
+    }
+    counts.subCategories = subcatsChanged;
+    counts.classificationRules = rulesChanged;
+    counts.expensePlans = plansChanged;
+
+    return { ok: true, counts, config };
+}
+
 export const BILLS_ACTIONS = new Set([
     'saveFinanceDocument', 'importFinanceDocuments', 'listFinanceDocuments', 'financeDocumentsAggregates',
 ]);
@@ -2812,6 +2969,8 @@ export async function runFinanceMongoMutation(action, { db, apartmentId, user, b
             return createTxnsFromBankLines(db, apartmentId, user?.id, body);
         case 'createLedgerFromBankLineAuto':
             return createLedgerFromBankLineAuto(db, apartmentId, user?.id, body);
+        case 'renameFinanceCategoryValue':
+            return renameFinanceCategoryValue(db, apartmentId, body);
         case 'saveBankClassificationRule':
             return saveBankClassificationRule(db, apartmentId, body);
         case 'deleteBankClassificationRule':

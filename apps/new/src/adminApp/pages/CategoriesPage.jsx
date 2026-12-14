@@ -4,13 +4,13 @@ import {
     IconButton, MenuItem, Paper, Table, TableBody, TableCell, TableContainer, TableHead,
     TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
-import { Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Refresh as RefreshIcon } from '@mui/icons-material';
+import { Add as AddIcon, Delete as DeleteIcon, DriveFileRenameOutline as RenameIcon, Edit as EditIcon, Refresh as RefreshIcon } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import PageHeader from '../components/PageHeader.jsx';
 import SummaryStrip from '../components/SummaryStrip.jsx';
 import CapGate from '../../components/CapGate.jsx';
 import ExcelColHeader, { sortAndFilterRows } from '../../listUi/ExcelColHeader.jsx';
-import { defaultExpenseCategory, deleteSubCategory, expenseCategoryOptions, refreshFinanceCategoryCatalog, saveSubCategory, subCategories } from '../api.js';
+import { defaultExpenseCategory, deleteSubCategory, expenseCategoryOptions, refreshFinanceCategoryCatalog, renameFinanceCategory, saveSubCategory, subCategories } from '../api.js';
 
 const COLS = [
     { key: 'category', label: 'Category', canSort: true, canFilter: true },
@@ -22,6 +22,9 @@ export default function CategoriesPage() {
     const qc = useQueryClient();
     const [error, setError] = useState('');
     const [form, setForm] = useState(null);
+    const [formOriginal, setFormOriginal] = useState(null);
+    const [catRename, setCatRename] = useState(null);
+    const [notice, setNotice] = useState('');
     const [catFilter, setCatFilter] = useState('');
     const [filter, setFilter] = useState({ category: '', name: '', use: '' });
     const [sort, setSort] = useState({ key: 'category', dir: 'asc' });
@@ -63,13 +66,19 @@ export default function CategoriesPage() {
                         </TextField>
                         <Tooltip title="Refresh"><IconButton size="small" onClick={invalidate}>{q.isFetching ? <CircularProgress size={18} /> : <RefreshIcon fontSize="small" />}</IconButton></Tooltip>
                         <CapGate cap="admin.categories.edit">
-                            <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => setForm({ category: catOptions[0] || defaultExpenseCategory(), name: '' })}>Add</Button>
+                            <Tooltip title="Rename a category everywhere — updates existing records">
+                                <Button variant="outlined" size="small" startIcon={<RenameIcon />} onClick={() => setCatRename({ category: catFilter || catOptions[0] || '', newCategory: '' })}>Rename category</Button>
+                            </Tooltip>
+                        </CapGate>
+                        <CapGate cap="admin.categories.edit">
+                            <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => { setForm({ category: catOptions[0] || defaultExpenseCategory(), name: '' }); setFormOriginal(null); }}>Add</Button>
                         </CapGate>
                     </>
                 )}
             />
             <SummaryStrip cards={cards} activeKey="all" />
             {error ? <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert> : null}
+            {notice ? <Alert severity="success" sx={{ mb: 2 }} onClose={() => setNotice('')}>{notice}</Alert> : null}
             {q.isLoading ? <Box sx={{ display: 'grid', placeItems: 'center', py: 8 }}><CircularProgress /></Box> : (
                 <TableContainer component={Paper}>
                     <Table size="small">
@@ -91,7 +100,7 @@ export default function CategoriesPage() {
                                     <TableCell>{r.use_count || 0}</TableCell>
                                     <TableCell align="right">
                                         <CapGate cap="admin.categories.edit">
-                                            <IconButton size="small" onClick={() => setForm({ ...r })}><EditIcon fontSize="small" /></IconButton>
+                                            <IconButton size="small" onClick={() => { setForm({ ...r }); setFormOriginal({ category: r.category, name: r.name }); }}><EditIcon fontSize="small" /></IconButton>
                                         </CapGate>
                                         <CapGate cap="admin.categories.edit">
                                             <IconButton size="small" color="error" onClick={async () => {
@@ -108,6 +117,11 @@ export default function CategoriesPage() {
             )}
             <Dialog open={Boolean(form)} onClose={() => setForm(null)} fullWidth maxWidth="sm">
                 <DialogTitle>{form?.id ? 'Edit sub-category' : 'Add sub-category'}</DialogTitle>
+                {form?.id ? (
+                    <Typography variant="caption" color="text.secondary" sx={{ px: 3, pt: 1 }}>
+                        Changing the name or category renames it on all existing bills, ledger rows, rules and plans.
+                    </Typography>
+                ) : null}
                 <DialogContent>
                     <CapGate cap="admin.categories.edit" mode="disable">
                         <Box sx={{ display: 'grid', gap: 2, mt: 1 }}>
@@ -122,8 +136,58 @@ export default function CategoriesPage() {
                     <Button onClick={() => setForm(null)}>Cancel</Button>
                     <CapGate cap="admin.categories.edit">
                         <Button variant="contained" onClick={async () => {
-                            try { await saveSubCategory(form); setForm(null); invalidate(); } catch (err) { setError(err.message); }
+                            try {
+                                const renamed = formOriginal
+                                    && (formOriginal.category !== form.category || formOriginal.name !== form.name?.trim());
+                                if (renamed) {
+                                    const res = await renameFinanceCategory({
+                                        kind: 'subcategory',
+                                        category: formOriginal.category,
+                                        name: formOriginal.name,
+                                        newCategory: form.category,
+                                        newName: form.name?.trim(),
+                                    });
+                                    const c = res?.counts || {};
+                                    setNotice(`Renamed everywhere — vouchers: ${c.vouchers || 0}, ledger rows: ${c.ledger_entries || 0}, rules: ${c.classificationRules || 0}, plans: ${c.expensePlans || 0}.`);
+                                } else {
+                                    await saveSubCategory(form);
+                                }
+                                setForm(null);
+                                invalidate();
+                            } catch (err) { setError(err.message); }
                         }}>Save</Button>
+                    </CapGate>
+                </DialogActions>
+            </Dialog>
+            <Dialog open={Boolean(catRename)} onClose={() => setCatRename(null)} fullWidth maxWidth="sm">
+                <DialogTitle>Rename category</DialogTitle>
+                <DialogContent>
+                    <Typography variant="caption" color="text.secondary">
+                        Renames the category string on every sub-category, bill, ledger row, classification rule and expense plan that uses it.
+                    </Typography>
+                    <Box sx={{ display: 'grid', gap: 2, mt: 2 }}>
+                        <TextField select label="Category" size="small" value={catRename?.category || ''} onChange={(e) => setCatRename({ ...catRename, category: e.target.value })}>
+                            {catOptions.map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                        </TextField>
+                        <TextField label="New name" size="small" value={catRename?.newCategory || ''} onChange={(e) => setCatRename({ ...catRename, newCategory: e.target.value })} placeholder="e.g. Staff Welfare" />
+                    </Box>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setCatRename(null)}>Cancel</Button>
+                    <CapGate cap="admin.categories.edit">
+                        <Button variant="contained" onClick={async () => {
+                            try {
+                                const res = await renameFinanceCategory({
+                                    kind: 'category',
+                                    category: catRename.category,
+                                    newCategory: catRename.newCategory?.trim(),
+                                });
+                                const c = res?.counts || {};
+                                setNotice(`Renamed everywhere — sub-categories: ${c.subCategories || 0}, vouchers: ${c.vouchers || 0}, ledger rows: ${c.ledger_entries || 0}, rules: ${c.classificationRules || 0}, plans: ${c.expensePlans || 0}.`);
+                                setCatRename(null);
+                                invalidate();
+                            } catch (err) { setError(err.message); }
+                        }}>Rename everywhere</Button>
                     </CapGate>
                 </DialogActions>
             </Dialog>

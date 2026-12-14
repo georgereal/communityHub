@@ -1,5 +1,5 @@
 /**
- * Evolyx passbook OCR — client calls /api/passbook-parse, maps to bank statement lines.
+ * Evolyx passbook OCR — client calls /api/integrations/passbook/jobs, maps to bank statement lines.
  */
 import { portalState, isPlaceholderApartmentId } from './store.js';
 import { readApiJson } from './apiJson.js';
@@ -160,7 +160,7 @@ export async function parsePassbookFiles(files, { requestId } = {}) {
     }
 
     const filePayload = await filesToPayload(files);
-    const res = await fetch('/api/passbook-parse', {
+    const res = await fetch('/api/integrations/passbook/jobs', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -200,23 +200,23 @@ export function passbookImportLabel(files, meta) {
 
 export async function fetchPassbookJobs(apartmentId, jobId = null) {
     const params = new URLSearchParams({ apartment_id: apartmentId });
-    if (jobId) params.set('job_id', jobId);
-    const res = await fetch(`/api/passbook-jobs?${params.toString()}`);
+    const base = jobId
+        ? `/api/integrations/passbook/jobs/${encodeURIComponent(jobId)}`
+        : '/api/integrations/passbook/jobs';
+    const res = await fetch(`${base}?${params.toString()}`);
     const { ok, json, error } = await readApiJson(res);
     if (!ok) throw new Error(json.error || error || `Could not load passbook jobs (${res.status}).`);
     return jobId ? json.job || null : (json.jobs || []);
 }
 
 export async function markPassbookJobImported(apartmentId, jobId, importInfo = {}) {
-    const res = await fetch('/api/passbook-jobs', {
+    const res = await fetch(`/api/integrations/passbook/jobs/${encodeURIComponent(jobId)}/imported`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
         },
         body: JSON.stringify({
             apartment_id: apartmentId,
-            action: 'mark_imported',
-            job_id: jobId,
             import_count: importInfo.importCount || 0,
             imported_statement_import_id: importInfo.importId || null,
         }),

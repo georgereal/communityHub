@@ -5,8 +5,6 @@ import { bindFinanceNewWindow } from './windowBridge.js';
 /**
  * Phase 2.2 — Bank statement import and reconciliation
  */
-import ExcelJS from 'exceljs';
-import * as XLSX from 'xlsx';
 import { portalState } from '../store.js';
 import { logActivity } from '../activityAudit.js';
 import { matchFlatFromText, parseNoBrokerCollectionLines } from '../bulkCollectionImport.js';
@@ -213,10 +211,11 @@ const parseDate = (val) => {
         return val.toISOString().slice(0, 10);
     }
     if (typeof val === 'number' && Number.isFinite(val)) {
-        // Excel serial date (SheetJS / ExcelJS)
-        const parsed = XLSX.SSF?.parse_date_code?.(val);
-        if (parsed?.y && parsed?.m && parsed?.d) {
-            return normalizeDateParts(parsed.y, parsed.m - 1, parsed.d);
+        // Excel serial date: whole days since the 1899-12-30 epoch (time fraction ignored)
+        const ms = (Math.floor(val) - 25569) * 86400000;
+        const d = new Date(ms);
+        if (!Number.isNaN(d.getTime()) && d.getUTCFullYear() >= 1900) {
+            return d.toISOString().slice(0, 10);
         }
     }
     const s = stripDateTimeSuffix(val);
@@ -379,6 +378,7 @@ const normalizeSheetRows = (rows) => (rows || []).map((row) => {
 });
 
 const readWorkbookRowsWithXlsx = async (file) => {
+    const XLSX = await import('xlsx');
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array', cellDates: true });
     const sheetName = wb.SheetNames[0];
@@ -388,6 +388,7 @@ const readWorkbookRowsWithXlsx = async (file) => {
 };
 
 const readWorkbookRowsWithExcelJs = async (file) => {
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const buf = await file.arrayBuffer();
     await wb.xlsx.load(buf);
@@ -724,7 +725,10 @@ const BANK_RECON_TABLE_HEIGHT_PRESETS = {
 let bankReconTableHeightControlsReady = false;
 
 const initBankReconTableHeightControls = (linesEl) => {
-    if (!linesEl || bankReconTableHeightControlsReady) return;
+    // Finance shell: fragment DOM is rebuilt per visit — key the guard off the
+    // live element so rewiring happens on each mount.
+    if (!linesEl || linesEl.dataset.heightControlsWired === '1') return;
+    linesEl.dataset.heightControlsWired = '1';
     bankReconTableHeightControlsReady = true;
 
     linesEl.addEventListener('click', (e) => {
@@ -3713,6 +3717,7 @@ export const renderBankReconciliation = () => {
 };
 
 export async function downloadBankStatementTemplate() {
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Statement');
     ws.addRow(['Date', 'Description', 'Debit', 'Credit', 'Balance']);
@@ -3730,11 +3735,17 @@ export async function downloadBankStatementTemplate() {
 }
 
 export const initBankReconciliationUi = () => {
-    if (document.documentElement.dataset.fnBankReconUiWired === '1') return;
-    document.documentElement.dataset.fnBankReconUiWired = '1';
-    wireBankReconFiltersOnce();
+    // Finance shell: runs fully on EVERY mount. This is safe because the page
+    // resets both the fragment and the bank-recon modal DOM beforehand — all
+    // direct bindings land on fresh elements. Document-level delegation stays
+    // once-per-document inside wireBankReconFiltersOnce (it acts on live DOM).
+    if (passbookJobsModalTimer) {
+        clearInterval(passbookJobsModalTimer);
+        passbookJobsModalTimer = null;
+    }
     wireBankReconSourceTabs();
     initBankReconTableHeightControls(document.getElementById('fn-bank-recon-lines'));
+    wireBankReconFiltersOnce();
     const setPassbookStatus = (msg, isError = false) => {
         const el = document.getElementById('fn-bank-recon-passbook-status');
         if (!el) return;

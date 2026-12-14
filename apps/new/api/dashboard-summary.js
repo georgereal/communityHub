@@ -13,6 +13,7 @@ import {
     summarizeLoadedLedger,
 } from './financeMongo/services/ledgerReads.js';
 import { logMongoApi } from '../../../packages/server/mongoLog.js';
+import { cachedApartmentRead } from '../../../packages/server/apartmentCache.js';
 import { isNewUiRequest } from '../../../packages/server/uiMode.js';
 import { mongoRbacReady, userHasMongoSocietyAccess } from './rbacMongo/service.js';
 
@@ -242,7 +243,14 @@ export default async function handler(req, res) {
         }
 
         const db = await getMongoDb();
-        const summary = await buildDashboardSummary(db, apartmentId);
+        // Summary data is identical for every member of the society — the
+        // per-user access check above still runs on every request, and finance
+        // mutations invalidate the apartment cache.
+        const summary = await cachedApartmentRead(
+            apartmentId,
+            'identity:dashboard-summary',
+            () => buildDashboardSummary(db, apartmentId),
+        );
         logSummary(userId, apartmentId, Date.now() - started);
         return res.status(200).json({ ok: true, summary });
     } catch (err) {

@@ -1,7 +1,7 @@
 # CommunityHub / ApartmentMaintenance — Repository Map
 
 > **Project:** ApartmentMaintenance (CommunityHub) — Vite frontend MPAs plus a long-running Node API server.
-> **Classic (archived):** `classic/src`, `classic/api`, `classic/sql` — historical Postgres/Supabase implementation.
+> **Classic library:** surviving shared modules in `classic/src`, imported by `apps/new` via the `@classic` alias. The classic SPA shell, Postgres API handlers, and SQL migrations were removed; git history is the archive.
 > **New (production):** `apps/new/src`, `apps/new/api`, `apps/new/pages`.
 > **Shared:** `packages/auth`, `packages/server`, and `packages/shared`.
 > **Runtime:** explicit server-native API routing in `server/apiRouteDefs.js`; no root serverless `api/` tree.
@@ -56,9 +56,12 @@
 │       │   │   │   │   ├── boot.js
 │       │   │   │   │   ├── oauth-apps.js
 │       │   │   │   │   ├── oauth-connections.js
+│       │   │   │   │   ├── oauth-microsoft.js
+│       │   │   │   │   ├── oauth-service.js
 │       │   │   │   │   ├── runs.js
 │       │   │   │   │   └── settings.js
-│       │   │   │   └── connections.js
+│       │   │   │   ├── connections.js
+│       │   │   │   └── proxy.js
 │       │   │   ├── billParseJobsStore.js
 │       │   │   ├── billParseService.js
 │       │   │   ├── connectionsStore.js
@@ -107,15 +110,11 @@
 │       │   ├── auth-router.js
 │       │   ├── bill-parse-webhook.js
 │       │   ├── dashboard-summary.js
-│       │   ├── external-connections.js
-│       │   ├── external-proxy.js
 │       │   ├── finance-mongo-mutations.js
 │       │   ├── finance-mongo-reports.js
 │       │   ├── finance-mongo.js
 │       │   ├── identity-router.js
 │       │   ├── integrations-router.js
-│       │   ├── passbook-jobs.js
-│       │   ├── passbook-parse.js
 │       │   ├── passbook-webhook.js
 │       │   ├── property-router.js
 │       │   ├── rbac-mongo.js
@@ -125,13 +124,7 @@
 │       │   ├── admin
 │       │   │   └── index.html
 │       │   ├── finance
-│       │   │   ├── bank-recon.html
-│       │   │   ├── bill-uploads.html
-│       │   │   ├── docs.html
-│       │   │   ├── expense-plan.html
-│       │   │   ├── invoices-raised.html
-│       │   │   ├── ledger.html
-│       │   │   └── reports.html
+│       │   │   └── index.html
 │       │   ├── home
 │       │   │   └── index.html
 │       │   ├── parking
@@ -165,7 +158,6 @@
 │           │   └── pages.js
 │           ├── appShell
 │           │   ├── html
-│           │   │   ├── boot-splash.html
 │           │   │   └── layout.html
 │           │   ├── chrome.js
 │           │   ├── ensureChartJs.js
@@ -197,11 +189,6 @@
 │           │   │   ├── invoices-raised.html
 │           │   │   ├── ledger.html
 │           │   │   └── reports.html
-│           │   ├── ledger
-│           │   │   ├── data.js
-│           │   │   ├── exportExcel.js
-│           │   │   ├── lineModal.js
-│           │   │   └── view.js
 │           │   ├── pages
 │           │   │   ├── bank-recon.js
 │           │   │   ├── billUploads.js
@@ -211,11 +198,10 @@
 │           │   │   ├── ledger.js
 │           │   │   └── reports.js
 │           │   ├── boot.js
-│           │   ├── chrome.js
 │           │   ├── finance-app.css
-│           │   ├── financeNav.js
 │           │   ├── mount.js
-│           │   └── session.js
+│           │   ├── session.js
+│           │   └── shell.js
 │           ├── financeNew
 │           │   ├── accountsChrome.js
 │           │   ├── api.js
@@ -259,11 +245,9 @@
 │           │   ├── pull.js
 │           │   ├── quickCapture.js
 │           │   ├── reports.js
-│           │   ├── shell.js
 │           │   ├── state.js
 │           │   ├── taxAmountTable.js
 │           │   ├── vendors.js
-│           │   ├── vouchers.js
 │           │   ├── voucherStore.js
 │           │   └── windowBridge.js
 │           ├── homeApp
@@ -282,8 +266,6 @@
 │           │   │   ├── NeighborRentDialog.jsx
 │           │   │   ├── PoolAssignDialog.jsx
 │           │   │   ├── PoolSlotDialog.jsx
-│           │   │   ├── UnitParkingDialog.jsx
-│           │   │   ├── VehicleFormDialog.jsx
 │           │   │   └── VehicleList.jsx
 │           │   ├── units
 │           │   │   ├── api.js
@@ -319,7 +301,6 @@
 │           ├── runtime
 │           │   ├── authHeaders.js
 │           │   └── state.js
-│           ├── accessLocks.js
 │           ├── accessRequests.js
 │           ├── activityAudit.js
 │           ├── allocation.js
@@ -344,7 +325,6 @@
 │           ├── finances.js
 │           ├── invoicePdf.js
 │           ├── ledgerColumnMapping.js
-│           ├── ledgerSpreadsheetSync.js
 │           ├── ledgerTransform.js
 │           ├── moduleAccess.js
 │           ├── navigation.js
@@ -365,73 +345,12 @@
 │           ├── unitDirectory.js
 │           └── vendorFormat.js
 ├── classic
-│   ├── api
-│   │   ├── db.js
-│   │   ├── dbAccess.js
-│   │   ├── finance-mutations.js
-│   │   ├── rpc.js
-│   │   ├── state.js
-│   │   ├── stateDomains.js
-│   │   ├── sync.js
-│   │   └── workspace-boot.js
-│   ├── sql
-│   │   ├── supabase_activity_audit_notifications.sql
-│   │   ├── supabase_activity_audit_review.sql
-│   │   ├── supabase_apartment_finance_state.sql
-│   │   ├── supabase_gate_parcels.sql
-│   │   ├── supabase_ledger_oauth.sql
-│   │   ├── supabase_ledger_spreadsheet_sync.sql
-│   │   ├── supabase_ledger_sync_journal.sql
-│   │   ├── supabase_ledger_sync_run_logs.sql
-│   │   ├── supabase_ledger_sync_service_account.sql
-│   │   ├── supabase_module_access.sql
-│   │   ├── supabase_notice_delivery.sql
-│   │   ├── supabase_page_access.sql
-│   │   ├── supabase_property_manager_permissions.sql
-│   │   ├── supabase_society_role_rbac.sql
-│   │   ├── supabase_user_directory_rls.sql
-│   │   └── supabase_visitor_approvals.sql
 │   ├── src
 │   │   ├── assets
-│   │   ├── views
-│   │   │   ├── html
-│   │   │   │   ├── access-control.html
-│   │   │   │   ├── accounts.html
-│   │   │   │   ├── apartment.html
-│   │   │   │   ├── dashboard.html
-│   │   │   │   ├── email.html
-│   │   │   │   ├── finance-new-accounts.html
-│   │   │   │   ├── finance-new-invoices.html
-│   │   │   │   ├── invoices.html
-│   │   │   │   ├── operations.html
-│   │   │   │   ├── portal.html
-│   │   │   │   ├── portfolio.html
-│   │   │   │   ├── registry.html
-│   │   │   │   ├── security.html
-│   │   │   │   ├── setup.html
-│   │   │   │   └── units.html
-│   │   │   ├── inits
-│   │   │   │   ├── accounts.js
-│   │   │   │   ├── apartment.js
-│   │   │   │   ├── dashboard.js
-│   │   │   │   ├── email.js
-│   │   │   │   ├── finance-new-accounts.js
-│   │   │   │   ├── finance-new-invoices.js
-│   │   │   │   ├── invoices.js
-│   │   │   │   ├── operations.js
-│   │   │   │   ├── portal.js
-│   │   │   │   ├── portfolio.js
-│   │   │   │   ├── registry.js
-│   │   │   │   ├── security.js
-│   │   │   │   ├── setup.js
-│   │   │   │   └── units.js
-│   │   │   ├── controllers.js
-│   │   │   └── viewShell.js
 │   │   ├── accessLocks.js
 │   │   ├── accessRequests.js
 │   │   ├── accessSync.js
 │   │   ├── activityAudit.js
-│   │   ├── admin.js
 │   │   ├── allocation.js
 │   │   ├── apiJson.js
 │   │   ├── authRedirect.js
@@ -449,7 +368,6 @@
 │   │   ├── cashFloat.js
 │   │   ├── classifyCombobox.js
 │   │   ├── classifyOptions.js
-│   │   ├── counter.js
 │   │   ├── dashboard.css
 │   │   ├── dashboard.js
 │   │   ├── dbClient.js
@@ -467,9 +385,6 @@
 │   │   ├── financeReportsExport.js
 │   │   ├── finances.js
 │   │   ├── flatPicker.js
-│   │   ├── gateWizard.css
-│   │   ├── gateWizard.js
-│   │   ├── generalLedger.js
 │   │   ├── invoicePdf.js
 │   │   ├── invoicesRaisedPage.js
 │   │   ├── ledgerBalance.js
@@ -479,26 +394,18 @@
 │   │   ├── ledgerFilter.js
 │   │   ├── ledgerOAuth.js
 │   │   ├── ledgerSheetRegion.js
-│   │   ├── ledgerSpreadsheetSync.js
 │   │   ├── ledgerStatementContext.js
 │   │   ├── ledgerSync.css
-│   │   ├── ledgerSyncApply.js
-│   │   ├── ledgerSyncImport.js
 │   │   ├── ledgerSyncJournal.js
 │   │   ├── ledgerSyncLog.js
-│   │   ├── ledgerSyncRunAudit.js
 │   │   ├── ledgerTable.js
 │   │   ├── ledgerTransform.js
 │   │   ├── ledgerTxnLocal.js
 │   │   ├── login.css
 │   │   ├── loginPage.js
-│   │   ├── main.js
 │   │   ├── mainBoot.js
 │   │   ├── maintenanceBilling.js
-│   │   ├── microsoftExcelPush.js
-│   │   ├── moduleAccess.css
 │   │   ├── moduleAccess.js
-│   │   ├── moduleAccessAdmin.js
 │   │   ├── ms-callback.js
 │   │   ├── navigation.js
 │   │   ├── nobrokerInvoicesRaised.js
@@ -507,18 +414,13 @@
 │   │   ├── notices.css
 │   │   ├── notices.js
 │   │   ├── operations.js
-│   │   ├── pageAccess.css
 │   │   ├── pageAccess.js
-│   │   ├── pageAccessAdmin.js
 │   │   ├── pageAccessResolve.js
 │   │   ├── parkingImport.js
-│   │   ├── parkingOps.js
-│   │   ├── parkingReconcileUi.js
 │   │   ├── passbookEvolyx.js
 │   │   ├── passbookJobImportAnalysis.js
 │   │   ├── payments.js
 │   │   ├── penaltyRules.js
-│   │   ├── portfolio.js
 │   │   ├── rbac.js
 │   │   ├── rbacMatrix.js
 │   │   ├── registry.js
@@ -527,8 +429,6 @@
 │   │   ├── residentPortal.js
 │   │   ├── residents.js
 │   │   ├── residentView.js
-│   │   ├── securityPortal.css
-│   │   ├── securityPortal.js
 │   │   ├── setupSocietyUi.js
 │   │   ├── socialAuth.js
 │   │   ├── staffNotifications.js
@@ -544,7 +444,6 @@
 │   │   ├── visitorGate.js
 │   │   ├── visitors.css
 │   │   └── visitors.js
-│   ├── index.html
 │   └── README.md
 ├── deploy
 │   └── hetzner
@@ -651,6 +550,7 @@
 │   │   ├── oauthRedirect.js
 │   │   └── server.js
 │   ├── server
+│   │   ├── apartmentCache.js
 │   │   ├── appSessionJwt.js
 │   │   ├── auth-password.js
 │   │   ├── auth-session.js
@@ -659,8 +559,6 @@
 │   │   ├── mongoClient.js
 │   │   ├── mongoLog.js
 │   │   ├── mongoPasswordAuth.js
-│   │   ├── oauth-microsoft.js
-│   │   ├── oauth-service.js
 │   │   ├── r2Storage.js
 │   │   ├── serverAuth.js
 │   │   ├── serverFirebaseAuth.js
@@ -685,6 +583,7 @@
 │   │   └── generate-repo-map.js
 │   ├── apply-office-manager-finance-rbac.mjs
 │   ├── backfill-nobroker-late-charges.mjs
+│   ├── backfill-nobroker-resident-names.mjs
 │   ├── capture-finance-screenshots.mjs
 │   ├── check-import-boundary.mjs
 │   ├── consolidate-vendors-mongo.mjs
@@ -721,7 +620,7 @@
 
 ```
 
-**Scale:** ~371 JavaScript modules, ~17 CSS files, ~46 HTML entry pages.
+**Scale:** ~320 JavaScript modules, ~13 CSS files, ~23 HTML entry pages.
 
 ---
 
@@ -733,73 +632,12 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 ### Directory tree
 
 ```
-├── api
-│   ├── db.js
-│   ├── dbAccess.js
-│   ├── finance-mutations.js
-│   ├── rpc.js
-│   ├── state.js
-│   ├── stateDomains.js
-│   ├── sync.js
-│   └── workspace-boot.js
-├── sql
-│   ├── supabase_activity_audit_notifications.sql
-│   ├── supabase_activity_audit_review.sql
-│   ├── supabase_apartment_finance_state.sql
-│   ├── supabase_gate_parcels.sql
-│   ├── supabase_ledger_oauth.sql
-│   ├── supabase_ledger_spreadsheet_sync.sql
-│   ├── supabase_ledger_sync_journal.sql
-│   ├── supabase_ledger_sync_run_logs.sql
-│   ├── supabase_ledger_sync_service_account.sql
-│   ├── supabase_module_access.sql
-│   ├── supabase_notice_delivery.sql
-│   ├── supabase_page_access.sql
-│   ├── supabase_property_manager_permissions.sql
-│   ├── supabase_society_role_rbac.sql
-│   ├── supabase_user_directory_rls.sql
-│   └── supabase_visitor_approvals.sql
 ├── src
 │   ├── assets
-│   ├── views
-│   │   ├── html
-│   │   │   ├── access-control.html
-│   │   │   ├── accounts.html
-│   │   │   ├── apartment.html
-│   │   │   ├── dashboard.html
-│   │   │   ├── email.html
-│   │   │   ├── finance-new-accounts.html
-│   │   │   ├── finance-new-invoices.html
-│   │   │   ├── invoices.html
-│   │   │   ├── operations.html
-│   │   │   ├── portal.html
-│   │   │   ├── portfolio.html
-│   │   │   ├── registry.html
-│   │   │   ├── security.html
-│   │   │   ├── setup.html
-│   │   │   └── units.html
-│   │   ├── inits
-│   │   │   ├── accounts.js
-│   │   │   ├── apartment.js
-│   │   │   ├── dashboard.js
-│   │   │   ├── email.js
-│   │   │   ├── finance-new-accounts.js
-│   │   │   ├── finance-new-invoices.js
-│   │   │   ├── invoices.js
-│   │   │   ├── operations.js
-│   │   │   ├── portal.js
-│   │   │   ├── portfolio.js
-│   │   │   ├── registry.js
-│   │   │   ├── security.js
-│   │   │   ├── setup.js
-│   │   │   └── units.js
-│   │   ├── controllers.js
-│   │   └── viewShell.js
 │   ├── accessLocks.js
 │   ├── accessRequests.js
 │   ├── accessSync.js
 │   ├── activityAudit.js
-│   ├── admin.js
 │   ├── allocation.js
 │   ├── apiJson.js
 │   ├── authRedirect.js
@@ -817,7 +655,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── cashFloat.js
 │   ├── classifyCombobox.js
 │   ├── classifyOptions.js
-│   ├── counter.js
 │   ├── dashboard.css
 │   ├── dashboard.js
 │   ├── dbClient.js
@@ -835,9 +672,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── financeReportsExport.js
 │   ├── finances.js
 │   ├── flatPicker.js
-│   ├── gateWizard.css
-│   ├── gateWizard.js
-│   ├── generalLedger.js
 │   ├── invoicePdf.js
 │   ├── invoicesRaisedPage.js
 │   ├── ledgerBalance.js
@@ -847,26 +681,18 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── ledgerFilter.js
 │   ├── ledgerOAuth.js
 │   ├── ledgerSheetRegion.js
-│   ├── ledgerSpreadsheetSync.js
 │   ├── ledgerStatementContext.js
 │   ├── ledgerSync.css
-│   ├── ledgerSyncApply.js
-│   ├── ledgerSyncImport.js
 │   ├── ledgerSyncJournal.js
 │   ├── ledgerSyncLog.js
-│   ├── ledgerSyncRunAudit.js
 │   ├── ledgerTable.js
 │   ├── ledgerTransform.js
 │   ├── ledgerTxnLocal.js
 │   ├── login.css
 │   ├── loginPage.js
-│   ├── main.js
 │   ├── mainBoot.js
 │   ├── maintenanceBilling.js
-│   ├── microsoftExcelPush.js
-│   ├── moduleAccess.css
 │   ├── moduleAccess.js
-│   ├── moduleAccessAdmin.js
 │   ├── ms-callback.js
 │   ├── navigation.js
 │   ├── nobrokerInvoicesRaised.js
@@ -875,18 +701,13 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── notices.css
 │   ├── notices.js
 │   ├── operations.js
-│   ├── pageAccess.css
 │   ├── pageAccess.js
-│   ├── pageAccessAdmin.js
 │   ├── pageAccessResolve.js
 │   ├── parkingImport.js
-│   ├── parkingOps.js
-│   ├── parkingReconcileUi.js
 │   ├── passbookEvolyx.js
 │   ├── passbookJobImportAnalysis.js
 │   ├── payments.js
 │   ├── penaltyRules.js
-│   ├── portfolio.js
 │   ├── rbac.js
 │   ├── rbacMatrix.js
 │   ├── registry.js
@@ -895,8 +716,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── residentPortal.js
 │   ├── residents.js
 │   ├── residentView.js
-│   ├── securityPortal.css
-│   ├── securityPortal.js
 │   ├── setupSocietyUi.js
 │   ├── socialAuth.js
 │   ├── staffNotifications.js
@@ -912,7 +731,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── visitorGate.js
 │   ├── visitors.css
 │   └── visitors.js
-├── index.html
 └── README.md
 
 --- apps ---
@@ -954,9 +772,12 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   │   │   │   ├── boot.js
     │   │   │   │   ├── oauth-apps.js
     │   │   │   │   ├── oauth-connections.js
+    │   │   │   │   ├── oauth-microsoft.js
+    │   │   │   │   ├── oauth-service.js
     │   │   │   │   ├── runs.js
     │   │   │   │   └── settings.js
-    │   │   │   └── connections.js
+    │   │   │   ├── connections.js
+    │   │   │   └── proxy.js
     │   │   ├── billParseJobsStore.js
     │   │   ├── billParseService.js
     │   │   ├── connectionsStore.js
@@ -1005,15 +826,11 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   ├── auth-router.js
     │   ├── bill-parse-webhook.js
     │   ├── dashboard-summary.js
-    │   ├── external-connections.js
-    │   ├── external-proxy.js
     │   ├── finance-mongo-mutations.js
     │   ├── finance-mongo-reports.js
     │   ├── finance-mongo.js
     │   ├── identity-router.js
     │   ├── integrations-router.js
-    │   ├── passbook-jobs.js
-    │   ├── passbook-parse.js
     │   ├── passbook-webhook.js
     │   ├── property-router.js
     │   ├── rbac-mongo.js
@@ -1023,13 +840,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
     │   ├── admin
     │   │   └── index.html
     │   ├── finance
-    │   │   ├── bank-recon.html
-    │   │   ├── bill-uploads.html
-    │   │   ├── docs.html
-    │   │   ├── expense-plan.html
-    │   │   ├── invoices-raised.html
-    │   │   ├── ledger.html
-    │   │   └── reports.html
+    │   │   └── index.html
     │   ├── home
     │   │   └── index.html
     │   ├── parking
@@ -1063,7 +874,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   └── pages.js
         ├── appShell
         │   ├── html
-        │   │   ├── boot-splash.html
         │   │   └── layout.html
         │   ├── chrome.js
         │   ├── ensureChartJs.js
@@ -1095,11 +905,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   │   ├── invoices-raised.html
         │   │   ├── ledger.html
         │   │   └── reports.html
-        │   ├── ledger
-        │   │   ├── data.js
-        │   │   ├── exportExcel.js
-        │   │   ├── lineModal.js
-        │   │   └── view.js
         │   ├── pages
         │   │   ├── bank-recon.js
         │   │   ├── billUploads.js
@@ -1109,11 +914,10 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   │   ├── ledger.js
         │   │   └── reports.js
         │   ├── boot.js
-        │   ├── chrome.js
         │   ├── finance-app.css
-        │   ├── financeNav.js
         │   ├── mount.js
-        │   └── session.js
+        │   ├── session.js
+        │   └── shell.js
         ├── financeNew
         │   ├── accountsChrome.js
         │   ├── api.js
@@ -1157,11 +961,9 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   ├── pull.js
         │   ├── quickCapture.js
         │   ├── reports.js
-        │   ├── shell.js
         │   ├── state.js
         │   ├── taxAmountTable.js
         │   ├── vendors.js
-        │   ├── vouchers.js
         │   ├── voucherStore.js
         │   └── windowBridge.js
         ├── homeApp
@@ -1180,8 +982,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         │   │   ├── NeighborRentDialog.jsx
         │   │   ├── PoolAssignDialog.jsx
         │   │   ├── PoolSlotDialog.jsx
-        │   │   ├── UnitParkingDialog.jsx
-        │   │   ├── VehicleFormDialog.jsx
         │   │   └── VehicleList.jsx
         │   ├── units
         │   │   ├── api.js
@@ -1217,7 +1017,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         ├── runtime
         │   ├── authHeaders.js
         │   └── state.js
-        ├── accessLocks.js
         ├── accessRequests.js
         ├── activityAudit.js
         ├── allocation.js
@@ -1242,7 +1041,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
         ├── finances.js
         ├── invoicePdf.js
         ├── ledgerColumnMapping.js
-        ├── ledgerSpreadsheetSync.js
         ├── ledgerTransform.js
         ├── moduleAccess.js
         ├── navigation.js
@@ -1272,6 +1070,7 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── oauthRedirect.js
 │   └── server.js
 ├── server
+│   ├── apartmentCache.js
 │   ├── appSessionJwt.js
 │   ├── auth-password.js
 │   ├── auth-session.js
@@ -1280,8 +1079,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 │   ├── mongoClient.js
 │   ├── mongoLog.js
 │   ├── mongoPasswordAuth.js
-│   ├── oauth-microsoft.js
-│   ├── oauth-service.js
 │   ├── r2Storage.js
 │   ├── serverAuth.js
 │   ├── serverFirebaseAuth.js
@@ -1300,7 +1097,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/accessRequests.js | Access request handling |
 | classic/accessSync.js | Access user directory sync |
 | classic/activityAudit.js | Activity audit log page |
-| classic/admin.js | Setup subview switching & admin helpers |
 | classic/allocation.js | Parking slot allocation |
 | classic/apiJson.js | API JSON request helpers |
 | classic/authRedirect.js | classic/auth Redirect |
@@ -1318,7 +1114,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/cashFloat.js | Cash float management |
 | classic/classifyCombobox.js | Classification combobox |
 | classic/classifyOptions.js | Classification options |
-| classic/counter.js | Counter helper |
 | classic/dashboard.css | Dashboard styles |
 | classic/dashboard.js | Dashboard render |
 | classic/dbClient.js | Supabase client + apartment state fetch |
@@ -1336,9 +1131,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/financeReportsExport.js | Export finance reports (Excel) |
 | classic/finances.js | Cash & bank ledger engine + processFinances |
 | classic/flatPicker.js | Flat (units) picker helper |
-| classic/gateWizard.css | Gate wizard styles |
-| classic/gateWizard.js | Gate wizard / visitor check-in flow |
-| classic/generalLedger.js | General ledger entry management |
 | classic/invoicePdf.js | Invoice PDF generation & share |
 | classic/invoicesRaisedPage.js | Invoices-raised list page |
 | classic/ledgerBalance.js | Ledger balance computation |
@@ -1348,26 +1140,18 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/ledgerFilter.js | Ledger filtering |
 | classic/ledgerOAuth.js | Bank OAuth connections for ledger sync |
 | classic/ledgerSheetRegion.js | Spreadsheet region detection |
-| classic/ledgerSpreadsheetSync.js | Spreadsheet sync panel (admin-sync) |
 | classic/ledgerStatementContext.js | Bank statement context helpers |
 | classic/ledgerSync.css | Ledger sync styles |
-| classic/ledgerSyncApply.js | Apply ledger sync rows |
-| classic/ledgerSyncImport.js | Ledger sync import |
 | classic/ledgerSyncJournal.js | Ledger sync journal |
 | classic/ledgerSyncLog.js | Ledger sync run log |
-| classic/ledgerSyncRunAudit.js | Ledger sync run audit UI |
 | classic/ledgerTable.js | Ledger table rendering |
 | classic/ledgerTransform.js | Ledger row transform helpers |
 | classic/ledgerTxnLocal.js | Local (offline) ledger transactions |
 | classic/login.css | classic/login |
 | classic/loginPage.js | classic/login Page |
-| classic/main.js | Entry point / primary boot sequence & view coordination |
 | classic/mainBoot.js | Shared boot helpers (access mappings, resident rendering, apartment options) |
 | classic/maintenanceBilling.js | Maintenance billing engine + invoices page |
-| classic/microsoftExcelPush.js | Push finance data to Excel via Microsoft Graph |
-| classic/moduleAccess.css | Module access styles |
 | classic/moduleAccess.js | Module-level access / isModuleEnabled |
-| classic/moduleAccessAdmin.js | Module access admin panel |
 | classic/ms-callback.js | Microsoft (MSAL) auth redirect callback |
 | classic/navigation.js | Modules, pages, routing & permission gating (NAV_MODULES) |
 | classic/nobrokerInvoicesRaised.js | NoBroker invoices-raised list |
@@ -1376,18 +1160,13 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/notices.css | Notices styles |
 | classic/notices.js | Notices feature |
 | classic/operations.js | classic/operations |
-| classic/pageAccess.css | Page access styles |
 | classic/pageAccess.js | Page-level access |
-| classic/pageAccessAdmin.js | Page access admin panel |
 | classic/pageAccessResolve.js | Page access route resolution |
 | classic/parkingImport.js | Parking data import |
-| classic/parkingOps.js | Parking operations UI refresh |
-| classic/parkingReconcileUi.js | Parking reconciliation UI |
 | classic/passbookEvolyx.js | Evolyx passbook job handling |
 | classic/passbookJobImportAnalysis.js | Passbook job import analysis |
 | classic/payments.js | Payments / collections |
 | classic/penaltyRules.js | Maintenance penalty rules |
-| classic/portfolio.js | Portfolio rollup view |
 | classic/rbac.js | RBAC: roles, permissions, effective-role resolution |
 | classic/rbacMatrix.js | RBAC permission matrix UI |
 | classic/registry.js | Parking & vehicle registry (offline-first) + analytics |
@@ -1396,8 +1175,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/residentPortal.js | Resident self-service portal subviews |
 | classic/residents.js | Residents CRUD |
 | classic/residentView.js | Resident detail view |
-| classic/securityPortal.css | Security portal styles |
-| classic/securityPortal.js | Security gate portal (gate desk / visitor log / passes) |
 | classic/setupSocietyUi.js | classic/setup Society Ui |
 | classic/socialAuth.js | Social provider sign-in (Google / Microsoft) |
 | classic/staffNotifications.js | Staff notifications UI |
@@ -1413,7 +1190,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | classic/visitorGate.js | Gate-side visitor handling |
 | classic/visitors.css | Visitors styles |
 | classic/visitors.js | Visitor log UI |
-| apps/new/accessLocks.js | Access lock guard (HMR-safe) |
 | apps/new/accessRequests.js | Access request handling |
 | apps/new/activityAudit.js | Activity audit log page |
 | apps/new/allocation.js | Parking slot allocation |
@@ -1438,7 +1214,6 @@ New MPAs: `apps/new/src/*App` plus HTML in `apps/new/pages/`. New nav is MPA-onl
 | apps/new/finances.js | Cash & bank ledger engine + processFinances |
 | apps/new/invoicePdf.js | Invoice PDF generation & share |
 | apps/new/ledgerColumnMapping.js | Ledger column mapping for imports |
-| apps/new/ledgerSpreadsheetSync.js | Spreadsheet sync panel (admin-sync) |
 | apps/new/ledgerTransform.js | Ledger row transform helpers |
 | apps/new/moduleAccess.js | Module-level access / isModuleEnabled |
 | apps/new/navigation.js | Modules, pages, routing & permission gating (NAV_MODULES) |
@@ -1599,9 +1374,12 @@ deployed origin instead.
 │   │   │   ├── boot.js
 │   │   │   ├── oauth-apps.js
 │   │   │   ├── oauth-connections.js
+│   │   │   ├── oauth-microsoft.js
+│   │   │   ├── oauth-service.js
 │   │   │   ├── runs.js
 │   │   │   └── settings.js
-│   │   └── connections.js
+│   │   ├── connections.js
+│   │   └── proxy.js
 │   ├── billParseJobsStore.js
 │   ├── billParseService.js
 │   ├── connectionsStore.js
@@ -1650,15 +1428,11 @@ deployed origin instead.
 ├── auth-router.js
 ├── bill-parse-webhook.js
 ├── dashboard-summary.js
-├── external-connections.js
-├── external-proxy.js
 ├── finance-mongo-mutations.js
 ├── finance-mongo-reports.js
 ├── finance-mongo.js
 ├── identity-router.js
 ├── integrations-router.js
-├── passbook-jobs.js
-├── passbook-parse.js
 ├── passbook-webhook.js
 ├── property-router.js
 ├── rbac-mongo.js
@@ -1674,14 +1448,8 @@ deployed origin instead.
 | /api/passbook-webhook | Passbook OCR callback webhook (public, token validated) |
 | /api/bill-parse-webhook | Bill parsing OCR callback webhook (public, token validated) |
 | /api/storage | File storage upload/download/signing (R2/S3-compatible) |
-| /api/external-connections | Legacy exact alias for external provider connections |
-| /api/passbook-jobs | Legacy exact alias for passbook OCR jobs |
-| /api/passbook-parse | Legacy exact alias for passbook parse submission |
-| /api/external-proxy | Legacy exact alias for authenticated external proxy |
-| /api/oauth-microsoft | Microsoft OAuth token exchange/store |
-| /api/oauth-service | OAuth service-account/domain validation helper |
 | /api/auth-session, /api/auth-password, /api/auth/* | Auth domain (session cookie + Mongo password login) |
-| /api/rbac-mongo, /api/dashboard-summary, /api/workspace-boot, /api/new/workspace-boot, /api/identity/* | Identity/admin domain (RBAC, workspace boot, dashboard summary) |
+| /api/rbac-mongo, /api/dashboard-summary, /api/new/workspace-boot, /api/identity/* | Identity/admin domain (RBAC, workspace boot, dashboard summary) |
 | /api/finance/* | Finance domain REST router |
 | /api/property/* | Property domain REST router |
 | /api/integrations/* | Integrations domain REST router |
@@ -1704,6 +1472,7 @@ deployed origin instead.
 │   └── generate-repo-map.js
 ├── apply-office-manager-finance-rbac.mjs
 ├── backfill-nobroker-late-charges.mjs
+├── backfill-nobroker-resident-names.mjs
 ├── capture-finance-screenshots.mjs
 ├── check-import-boundary.mjs
 ├── consolidate-vendors-mongo.mjs
@@ -1888,7 +1657,7 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 
 - `npm run dev` → `vite`
 - `npm run build` → `vite build && node scripts/verify-build-chunks.mjs`
-- `npm run preview` → `vite preview`
+- `npm run preview` → `COMMUNITYHUB_ENV_FILE=.env.local PORT=3100 node server/index.js`
 - `npm run start` → `node server/index.js`
 - `npm run deploy:hetzner` → `bash scripts/deploy/deploy-hetzner.sh`
 - `npm run bootstrap:hetzner` → `bash scripts/deploy/bootstrap-hetzner.sh`
@@ -1908,7 +1677,8 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 - `npm run setup:hooks` → `node scripts/git-hooks/install-hooks.js`
 - `npm run verify:server-api` → `node scripts/verify-server-api.mjs`
 - `npm run verify:hetzner-runtime` → `node scripts/verify-hetzner-runtime.mjs`
+- `npm run preview:vite` → `vite preview`
 
 ---
 
-*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-12-13.*
+*Auto-generated by `scripts/utilities/generate-repo-map.js`. Last updated: 2026-12-14.*

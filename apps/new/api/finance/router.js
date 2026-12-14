@@ -15,6 +15,7 @@
 import { requireAnyApartmentPermission } from '../../../../packages/server/serverAuth.js';
 import { getQueryParam, pathPartsAfterPrefix, readJsonBody } from '../../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../../packages/server/mongoClient.js';
+import { cachedApartmentRead, invalidateApartmentCache } from '../../../../packages/server/apartmentCache.js';
 import { logMongoApi } from '../../../../packages/server/mongoLog.js';
 import {
     authorizeFinanceMongoMutation,
@@ -34,15 +35,32 @@ function apartmentIdFrom(req, body = {}) {
         || null;
 }
 
+/**
+ * Non-parameterized reads that are identical for all users of the apartment and
+ * change only through mutations (which invalidate the cache). Paginated or
+ * filtered reads (loadLedger, listVouchers, …) must stay out of this set.
+ */
+const CACHEABLE_READS = new Set([
+    'boot',
+    'ledgerSummary',
+    'voucherAggregates',
+    'loadBilling',
+    'loadBankImports',
+    'listBankClassificationRules',
+]);
+
 async function runRead(req, action, body = {}) {
     const apartment_id = apartmentIdFrom(req, body);
     const auth = await requireAnyApartmentPermission(req, apartment_id, VIEW_PERMS);
     const db = await getMongoDb();
-    const result = await executeRead(action, {
+    const load = () => executeRead(action, {
         db,
         apartmentId: auth.apartmentId,
         body: { ...body, apartment_id: auth.apartmentId },
     });
+    const result = CACHEABLE_READS.has(action)
+        ? await cachedApartmentRead(auth.apartmentId, `finance:${action}`, load)
+        : await load();
     return { auth, result: { ok: true, ...result } };
 }
 
@@ -50,12 +68,25 @@ async function runMutation(req, action, body = {}) {
     const apartment_id = apartmentIdFrom(req, body);
     const auth = await authorizeFinanceMongoMutation(req, action, apartment_id);
     const db = await getMongoDb();
+    // Read-only actions funnelled through the mutation verb (legacy client shape)
+    // must not invalidate the cache — and may themselves be served from it.
+    if (CACHEABLE_READS.has(action)) {
+        const result = await cachedApartmentRead(auth.apartmentId, `finance:${action}`, () =>
+            executeMutation(action, {
+                db,
+                apartmentId: auth.apartmentId,
+                user: auth.user,
+                body: { ...body, apartment_id: auth.apartmentId },
+            }));
+        return { auth, result };
+    }
     const result = await executeMutation(action, {
         db,
         apartmentId: auth.apartmentId,
         user: auth.user,
         body: { ...body, apartment_id: auth.apartmentId },
     });
+    invalidateApartmentCache(auth.apartmentId);
     return { auth, result };
 }
 
@@ -317,14 +348,35 @@ function resolveRoute(method, parts, body, query) {
         }
     }
 
+    // /categories/rename — bulk find-and-replace of category/sub-category strings
+    if (a === 'categories' && m === 'POST' && b === 'rename') {
+        return { kind: 'mutation', action: 'renameFinanceCategoryValue', collection: 'finance_config' };
+    }
+
     // /billing /nobroker
     if (a === 'billing' && m === 'GET') return { kind: 'read', action: 'loadBilling', collection: 'dues_invoices' };
     if (a === 'nobroker' && m === 'GET') {
+        const nbFilters = {};
+        for (const [k, v] of Object.entries(q)) {
+            if (k.startsWith('f_') && v) nbFilters[k.slice(2)] = v;
+        }
         return {
             kind: 'read',
             action: 'listNobroker',
             collection: 'nobroker_invoices',
-            bodyPatch: { limit: q.limit, offset: q.offset, unit_number: q.unit_number },
+            bodyPatch: {
+                limit: q.limit,
+                offset: q.offset,
+                unit_number: q.unit_number,
+                include_raw: q.include_raw,
+                raw_keys: q.raw_keys,
+                id: q.id,
+                drill_charge: q.drill_charge,
+                drill_month: q.drill_month,
+                drill_from: q.drill_from,
+                drill_to: q.drill_to,
+                filters: Object.keys(nbFilters).length ? nbFilters : undefined,
+            },
         };
     }
 
@@ -486,6 +538,10 @@ export default async function handler(req, res) {
         const query = {
             limit: getQueryParam(req, 'limit'),
             offset: getQueryParam(req, 'offset'),
+            unit_number: getQueryParam(req, 'unit_number'),
+            include_raw: getQueryParam(req, 'include_raw'),
+            raw_keys: getQueryParam(req, 'raw_keys'),
+            id: getQueryParam(req, 'id'),
             kind: getQueryParam(req, 'kind'),
             status: getQueryParam(req, 'status'),
             q: getQueryParam(req, 'q'),
@@ -517,12 +573,13 @@ export default async function handler(req, res) {
             pivotDimension: getQueryParam(req, 'pivotDimension'),
         };
         // Excel-style column filters — pass any col_* query param through.
+        // nobroker table: f_<col>=expr filters and drill_* pivot params too.
         try {
             const rawUrl = req.url?.startsWith('http')
                 ? req.url
                 : `https://${req.headers?.host || 'localhost'}${req.url || ''}`;
             for (const [k, v] of new URL(rawUrl).searchParams.entries()) {
-                if (k.startsWith('col_') && v) query[k] = v;
+                if ((k.startsWith('col_') || k.startsWith('f_') || k.startsWith('drill_')) && v) query[k] = v;
             }
         } catch { /* ignore */ }
 

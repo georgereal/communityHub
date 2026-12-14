@@ -3,6 +3,7 @@
  * Chrome is slim; finances.js (cash modal openers) loads on first Add/Edit.
  */
 import fragmentHtml from '../html/docs.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -13,14 +14,9 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({ page: 'docs', fragmentHtml, withModals: true });
-        if (!ctx) return;
-
-        setStatus('Loading documents…');
+                setStatus('Loading documents…');
         const { loadAccountsFinanceDocs } = await import('../../financeNew/load.js');
         await loadAccountsFinanceDocs();
 
@@ -52,4 +48,3 @@ async function main() {
     }
 }
 
-void main();

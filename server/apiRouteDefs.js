@@ -15,36 +15,6 @@ export const API_ROUTE_DEFINITIONS = Object.freeze([
         module: 'apps/new/api/storage.js',
     },
     {
-        key: 'legacyExternalConnections',
-        exact: ['/api/external-connections'],
-        module: 'apps/new/api/external-connections.js',
-    },
-    {
-        key: 'legacyPassbookJobs',
-        exact: ['/api/passbook-jobs'],
-        module: 'apps/new/api/passbook-jobs.js',
-    },
-    {
-        key: 'legacyPassbookParse',
-        exact: ['/api/passbook-parse'],
-        module: 'apps/new/api/passbook-parse.js',
-    },
-    {
-        key: 'legacyExternalProxy',
-        exact: ['/api/external-proxy'],
-        module: 'apps/new/api/external-proxy.js',
-    },
-    {
-        key: 'legacyOauthMicrosoft',
-        exact: ['/api/oauth-microsoft'],
-        module: 'packages/server/oauth-microsoft.js',
-    },
-    {
-        key: 'legacyOauthService',
-        exact: ['/api/oauth-service'],
-        module: 'packages/server/oauth-service.js',
-    },
-    {
         key: 'auth',
         exact: ['/api/auth-session', '/api/auth-password'],
         prefixes: ['/api/auth'],
@@ -55,7 +25,6 @@ export const API_ROUTE_DEFINITIONS = Object.freeze([
         exact: [
             '/api/rbac-mongo',
             '/api/dashboard-summary',
-            '/api/workspace-boot',
             '/api/new/workspace-boot',
         ],
         prefixes: ['/api/identity'],

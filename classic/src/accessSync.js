@@ -68,7 +68,7 @@ async function fetchWorkspaceBoot(apartmentHint = null) {
             throw Object.assign(new Error('Sign in required.'), { status: 401 });
         }
         headers.Authorization = `Bearer ${token}`;
-        const res = await fetch(`/api/workspace-boot${qs ? `?${qs}` : ''}`, {
+        const res = await fetch(`/api/new/workspace-boot${qs ? `?${qs}` : ''}`, {
             method: 'GET',
             credentials: 'include',
             headers,
@@ -266,7 +266,7 @@ export const loadAccessUserDirectory = async (activeId, uid, { force = false } =
 };
 
 /**
- * Apply a /api/workspace-boot payload into portal state (one network round-trip).
+ * Apply a /api/new/workspace-boot payload into portal state (one network round-trip).
  */
 async function hydrateFromWorkspaceBoot(boot) {
     ensureAccessState();

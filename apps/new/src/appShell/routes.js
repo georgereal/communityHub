@@ -45,6 +45,7 @@ export function mpaShellKey(pathname) {
     if (p === '/residents' || p.startsWith('/residents/')) return 'residents';
     if (p === '/parking' || p.startsWith('/parking/')) return 'parking';
     if (p === '/units' || p.startsWith('/units/')) return 'units';
+    if (p === '/finance' || p.startsWith('/finance/')) return 'finance';
     return null;
 }
 
@@ -67,21 +68,6 @@ export function navigateToRoute(route) {
     const path = window.location.pathname.replace(/\/$/, '') || '/';
     const targetUrl = new URL(href, window.location.origin);
     const target = targetUrl.pathname.replace(/\/$/, '') || '/';
-
-    // Finance pages are separate HTML files — always full document load when leaving/entering.
-    const targetIsFinance = target.startsWith('/finance');
-    const hereIsFinance = path.startsWith('/finance');
-    if (targetIsFinance || hereIsFinance) {
-        if (
-            path === target
-            && document.documentElement.dataset.financeApp === '1'
-            && document.documentElement.dataset.adminApp !== '1'
-        ) {
-            return;
-        }
-        void import('./forceDocumentNav.js').then((m) => m.forceDocumentNavigation(href));
-        return;
-    }
 
     if (path === target) return;
 

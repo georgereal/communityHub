@@ -13,6 +13,11 @@ export const getMatchedTransactionIds = () => {
     (fnFinances().bankStatementLines || []).forEach((line) => {
         if (line.match_status === 'MATCHED' && line.transaction_id) ids.add(line.transaction_id);
     });
+    // Server-enriched ledger rows carry their match state — covers the ledger
+    // page, which no longer loads the statement imports pack.
+    (getFinanceNew().ledgerEntries || []).forEach((t) => {
+        if (t?.bank_line?.matched) ids.add(String(t.id || t._id));
+    });
     return ids;
 };
 

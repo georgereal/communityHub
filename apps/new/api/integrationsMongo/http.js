@@ -4,6 +4,7 @@ import { getMongoDb } from '../../../../packages/server/mongoClient.js';
 import { logMongoApi } from '../../../../packages/server/mongoLog.js';
 import { IntegrationsHttpError } from './errors.js';
 import { ensureIntegrationsIndexes } from './indexes.js';
+import { invalidateApartmentCache } from '../../../../packages/server/apartmentCache.js';
 
 function apartmentIdFrom(req, body = {}) {
     return body.apartment_id || getQueryParam(req, 'apartment_id') || null;
@@ -62,6 +63,9 @@ export function integrationsHandler({ perms, op, collection, run }) {
             if (result && typeof result === 'object' && '__httpStatus' in result) {
                 const { __httpStatus, ...payload } = result;
                 return res.status(status).json({ ok: true, ...payload });
+            }
+            if (!['GET', 'HEAD'].includes(method)) {
+                invalidateApartmentCache(apartmentId);
             }
             return res.status(200).json({ ok: true, ...result });
         } catch (err) {

@@ -1152,7 +1152,11 @@ const syncLedgerScrollSentinel = () => {
 
 const wireLedgerInfiniteScroll = () => {
     const sentinel = document.getElementById('fn-ledger-scroll-sentinel');
-    if (!sentinel || ledgerScrollObserver) return;
+    if (!sentinel) return;
+    // Finance shell: the sentinel is fragment DOM and dies on every page swap.
+    // Re-target the observer whenever we wire — a module-level observer left
+    // watching a detached element never fires again.
+    ledgerScrollObserver?.disconnect();
     ledgerScrollObserver = new IntersectionObserver((entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         const s = getFinanceNew();
@@ -3075,60 +3079,25 @@ const initLedgerOpeningBalance = () => {
     syncLedgerOpeningFields();
 };
 
-/** Show Recalculate only for passbook↔calc discrepancies or real amount-related drift (not desc/category). */
+/**
+ * Recalculate badge: the server maintains running balances inline on every
+ * mutation (add/edit/delete/reorder/post). needsRecalc only survives when a
+ * recalc cannot run at all (e.g. opening balance not set) — so the flag alone
+ * is the truth. No client-side second-guessing (the old passbook-mismatch and
+ * missing-balance heuristics produced false positives that recalc could never
+ * clear; passbook mismatches are a reconciliation concern, shown on bank-sync).
+ */
 const ledgerNeedsRecalcAction = () => {
-    let recon = { hasDiscrepancy: false, mismatchCount: 0 };
-    try {
-        recon = getBankBalanceReconciliation() || recon;
-    } catch {
-        /* ignore if bank pack not loaded */
-    }
-    const mismatches = Number(recon.mismatchCount) || 0;
-    if (mismatches > 0 || recon.hasDiscrepancy) {
-        return {
-            show: true,
-            stale: true,
-            title: mismatches > 0
-                ? `${mismatches} passbook ↔ calc discrepanc${mismatches === 1 ? 'y' : 'ies'} — recalculate to refresh`
-                : 'Passbook closing balance differs from calculated — recalculate to refresh',
-            badge: mismatches > 0 ? `${mismatches} mismatch${mismatches === 1 ? '' : 'es'}` : 'Mismatch',
-        };
-    }
-
     const meta = getLedgerBalanceMeta();
     if (!meta.needsRecalc) {
         return { show: false, stale: false, title: '', badge: '' };
     }
-
-    // needsRecalc can stick after old category/description saves — only surface it when
-    // stored balances actually look out of date vs a live amount walk.
-    const bankTxns = getActiveLedgerTxns().filter(
-        (t) => String(t.wallet || '').toUpperCase() === 'BANK',
-    );
-    const missingStored = bankTxns.some(
-        (t) => t.running_balance_after == null || t.running_balance_after === '',
-    );
-    let closingDrift = false;
-    try {
-        const live = getLedgerBankBalance();
-        if (meta.closing != null && live?.balance != null) {
-            closingDrift = Math.abs(Number(meta.closing) - Number(live.balance)) > 0.05;
-        } else if (meta.closing == null && live?.balance != null && bankTxns.length) {
-            closingDrift = true;
-        }
-    } catch {
-        /* ignore */
-    }
-    if (!missingStored && !closingDrift) {
-        return { show: false, stale: false, title: '', badge: '' };
-    }
-
     return {
         show: true,
         stale: true,
         title: meta.dirtyFromDate
-            ? `Calculated balances need refresh from ${meta.dirtyFromDate} onward (amount/date/type/wallet changed)`
-            : 'Calculated balances need a full recalculation (amount-related data changed)',
+            ? `Calculated balances need refresh from ${meta.dirtyFromDate} onward`
+            : 'Calculated balances need a full recalculation',
         badge: 'Needs refresh',
     };
 };

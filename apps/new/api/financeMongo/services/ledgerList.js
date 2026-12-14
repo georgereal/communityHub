@@ -3,6 +3,8 @@
  */
 import { dayKey } from '../money.js';
 import { computeLedgerRunningBalances } from './ledgerBalances.js';
+import { compareLineOrder, linePassbookBalance } from '../../../../../packages/shared/bankStatementOrdering.js';
+import { cachedApartmentRead } from '../../../../../packages/server/apartmentCache.js';
 
 function aptFilter(apartmentId) {
     return { apartment_id: apartmentId };
@@ -392,6 +394,104 @@ export function ledgerListPaging(body = {}, { defaultLimit = 50, maxLimit = 200 
     return { limit, offset };
 }
 
+const BALANCE_TOLERANCE = 0.01;
+
+/** Slim projection for the enrichment pass — everything the ledger table
+ * needs from statement lines, none of the narration bulk. */
+const ENRICH_IMPORT_PROJECTION = {
+    id: 1,
+    created_at: 1,
+    file_name: 1,
+    'lines.id': 1,
+    'lines.transaction_id': 1,
+    'lines.match_status': 1,
+    'lines.balance': 1,
+    'lines.credit': 1,
+    'lines.debit': 1,
+    'lines.line_date': 1,
+    'lines.line_order': 1,
+    'lines.order_source': 1,
+    'lines.source_row_index': 1,
+    'lines.import_id': 1,
+};
+
+/**
+ * Join ledger rows to their matched bank statement lines server-side, with
+ * the same live opening-balance walk the client used to run — so the ledger
+ * page never needs the bank_imports pack (PATTERNS.md §19 companion).
+ *
+ * Ported from the client annotateStatementLineBalances(): persisted
+ * computed_balance goes stale after manual reordering, so the walk is always
+ * live from the opening baseline over lines in compareLineOrder order.
+ */
+function enrichRowsWithStatementLines(entries, imports, config) {
+    const lines = [];
+    const importById = new Map();
+    for (const imp of imports || []) {
+        importById.set(imp.id, imp);
+        for (const line of imp.lines || []) {
+            if (!line.import_id) line.import_id = imp.id;
+            lines.push(line);
+        }
+    }
+    if (!lines.length) return;
+    lines.sort((a, b) => compareLineOrder(a, b, importById));
+
+    const bank = config?.bankAccount || {};
+    const openingRaw = bank.opening_balance;
+    const opening = openingRaw != null && openingRaw !== '' && !Number.isNaN(parseFloat(openingRaw))
+        ? parseFloat(openingRaw)
+        : null;
+    const openingDate = bank.opening_balance_date ? String(bank.opening_balance_date).slice(0, 10) : null;
+
+    const computedById = new Map();
+    if (opening != null) {
+        let running = opening;
+        for (const line of lines) {
+            const onOrAfter = !openingDate || String(line.line_date || '') >= openingDate;
+            if (!onOrAfter) continue;
+            running += parseFloat(line.credit || 0) - parseFloat(line.debit || 0);
+            computedById.set(line.id, running);
+        }
+    }
+
+    const byTxnId = new Map();
+    for (const line of lines) {
+        if (line.transaction_id) byTxnId.set(String(line.transaction_id), line);
+    }
+
+    for (const t of entries) {
+        const line = byTxnId.get(String(t.id || t._id || ''));
+        if (!line) continue;
+        const onOrAfter = !openingDate || String(line.line_date || '') >= openingDate;
+        let computedBalance = null;
+        let passbookMismatch = false;
+        if (opening != null && onOrAfter) {
+            computedBalance = computedById.has(line.id)
+                ? computedById.get(line.id)
+                : (line.computed_balance != null && line.computed_balance !== ''
+                    ? parseFloat(line.computed_balance)
+                    : null);
+            const passbookBal = linePassbookBalance(line);
+            if (computedBalance != null && passbookBal != null
+                && Math.abs(computedBalance - passbookBal) > BALANCE_TOLERANCE) {
+                passbookMismatch = true;
+            }
+        }
+        t.bank_line = {
+            matched: line.match_status === 'MATCHED' || !!line.transaction_id,
+            line_id: line.id,
+            line_date: line.line_date || null,
+            line_order: line.line_order ?? null,
+            order_source: line.order_source || null,
+            source_row_index: line.source_row_index ?? null,
+            passbook_balance: linePassbookBalance(line),
+            computed_balance: computedBalance,
+            passbook_mismatch: passbookMismatch,
+        };
+    }
+}
+
 /**
  * Paginated ledger list.
  */
@@ -539,12 +639,22 @@ export async function loadLedgerPage(db, apartmentId, body = {}) {
             .skip(offset).limit(limit).toArray();
     }
 
-    const [total, entries] = await Promise.all([
+    // Entries, count, boot config, and slim statement imports are independent
+    // — fire them together instead of paying a round trip per stage.
+    const configPromise = db.collection('finance_config').findOne(aptFilter(apartmentId));
+    const importsPromise = db.collection('bank_imports')
+        .find(aptFilter(apartmentId))
+        .project(ENRICH_IMPORT_PROJECTION)
+        .toArray();
+    const [total, entries, configDoc, imports] = await Promise.all([
         col.countDocuments(filter),
         entriesPromise,
+        configPromise,
+        importsPromise,
     ]);
 
-    const config = await db.collection('finance_config').findOne(aptFilter(apartmentId)) || {};
+    const config = configDoc || {};
+    enrichRowsWithStatementLines(entries, imports, config);
     const lb = config.ledgerBalance || {};
 
     // Paginated rows rely on stored running_balance_after for the calculated
@@ -556,7 +666,15 @@ export async function loadLedgerPage(db, apartmentId, body = {}) {
     if ((lb.needsRecalc === true || bankRowsMissingBalance)
         && config.bankAccount?.opening_balance != null) {
         try {
-            const { byId } = await computeLedgerRunningBalances(db, apartmentId, config);
+            // The full-collection walk only changes on mutations, which already
+            // invalidate the apartment cache — without this, a stuck needsRecalc
+            // flag makes every infinite-scroll page and filter change rescan
+            // the entire ledger + imports.
+            const { byId } = await cachedApartmentRead(
+                apartmentId,
+                'finance:ledgerRunningBalances',
+                () => computeLedgerRunningBalances(db, apartmentId, config),
+            );
             for (const t of entries) {
                 const id = String(t._id || t.id);
                 if (byId.has(id)) t.running_balance_after = byId.get(id);

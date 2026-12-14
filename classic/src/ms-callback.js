@@ -27,7 +27,7 @@ async function completeMicrosoftWebOAuth(code) {
     const pending = JSON.parse(pendingRaw);
     const verifier = sessionStorage.getItem(PKCE_VERIFIER_KEY);
 
-    const res = await fetch('/api/oauth-microsoft', {
+    const res = await fetch('/api/integrations/spreadsheet/oauth-microsoft', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',

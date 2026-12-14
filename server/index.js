@@ -6,6 +6,7 @@
  *   PORT=3000 COMMUNITYHUB_ENV_FILE=/etc/communityhub.env npm start
  */
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { resolve, join, normalize } from 'node:path';
 import { loadServerEnv } from './loadEnv.js';
@@ -27,17 +28,28 @@ function safeJoinDist(urlPath) {
     return abs;
 }
 
-function sendFile(res, absPath, { cacheImmutable = false } = {}) {
+const COMPRESSIBLE_EXT = new Set(['.js', '.mjs', '.css', '.html', '.json', '.svg', '.txt', '.xml', '.map']);
+
+function sendFile(req, res, absPath, { cacheImmutable = false } = {}) {
     const st = statSync(absPath);
     if (!st.isFile()) return false;
     res.statusCode = 200;
     res.setHeader('Content-Type', contentTypeFor(absPath));
-    res.setHeader('Content-Length', st.size);
     if (cacheImmutable) {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     } else if (absPath.endsWith('.html')) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     }
+    // gzip text assets when the client accepts them; Caddy passes Content-Encoding through.
+    const ext = absPath.slice(absPath.lastIndexOf('.')).toLowerCase();
+    const acceptsGzip = (req.headers['accept-encoding'] || '').includes('gzip');
+    if (acceptsGzip && COMPRESSIBLE_EXT.has(ext) && st.size >= 1024) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        createReadStream(absPath).pipe(zlib.createGzip()).pipe(res);
+        return true;
+    }
+    res.setHeader('Content-Length', st.size);
     createReadStream(absPath).pipe(res);
     return true;
 }
@@ -71,32 +83,32 @@ function handleStatic(req, res, pathname) {
     const direct = safeJoinDist(pathname);
     if (direct && existsSync(direct) && statSync(direct).isFile()) {
         const immutable = pathname.startsWith('/assets/');
-        return sendFile(res, direct, { cacheImmutable: immutable });
+        return sendFile(req, res, direct, { cacheImmutable: immutable });
     }
 
     // Directory index
     if (direct && existsSync(direct) && statSync(direct).isDirectory()) {
         const index = join(direct, 'index.html');
-        if (existsSync(index)) return sendFile(res, index);
+        if (existsSync(index)) return sendFile(req, res, index);
     }
 
     const rewritten = resolveStaticPath(pathname);
     if (rewritten) {
         const abs = safeJoinDist(rewritten);
-        if (abs && existsSync(abs)) return sendFile(res, abs);
+        if (abs && existsSync(abs)) return sendFile(req, res, abs);
     }
 
     // Finance MPA client routes under /finance/*
     if (pathname.startsWith('/finance/')) {
         const financeIndex = safeJoinDist('/finance/index.html');
-        if (financeIndex && existsSync(financeIndex)) return sendFile(res, financeIndex);
+        if (financeIndex && existsSync(financeIndex)) return sendFile(req, res, financeIndex);
         // Per-page HTML may live at /finance/<page>.html after flatten
         const page = pathname.replace(/^\/finance\//, '').split('/')[0];
         if (page) {
             const pageFile = safeJoinDist(`/finance/${page}.html`);
-            if (pageFile && existsSync(pageFile)) return sendFile(res, pageFile);
+            if (pageFile && existsSync(pageFile)) return sendFile(req, res, pageFile);
             const pageIndex = safeJoinDist(`/finance/${page}/index.html`);
-            if (pageIndex && existsSync(pageIndex)) return sendFile(res, pageIndex);
+            if (pageIndex && existsSync(pageIndex)) return sendFile(req, res, pageIndex);
         }
     }
 

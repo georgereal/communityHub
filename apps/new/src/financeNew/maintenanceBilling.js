@@ -57,7 +57,6 @@ import {
 } from '../invoicePdf.js';
 import { initBillingBatchesUi, renderBillingRunsList } from './billingBatches.js';
 import { initDuesAgingUi, renderAgingPage, sendReminderForInvoice } from './duesAging.js';
-import ExcelJS from 'exceljs';
 import {
     initBlockFilterListener,
     invoiceMatchesBlock,
@@ -472,6 +471,19 @@ export const syncMaintenanceIncomeSection = (catKey, txnId = null, prefilledAllo
     if (flatWrap) flatWrap.hidden = !isMaintenance;
     toggleMaintenancePaymentModalLayout(isMaintenance);
     if (!isMaintenance) return;
+
+    // Invoice data for the allocation editor lazy-loads here — the ledger page
+    // itself no longer pulls the billing pack on mount. Reload finance packs
+    // re-renders the section once invoices arrive.
+    import('./load.js').then(({ reloadFinancePacks }) =>
+        reloadFinancePacks(['billing'], { force: false }).then(() => {
+            const amtEl = document.getElementById('income-amt');
+            const catEl = document.getElementById('income-cat');
+            if (document.getElementById('income-maintenance-section')
+                && !document.getElementById('income-maintenance-section').hidden) {
+                syncMaintenanceIncomeSection(catEl?.value || 'Maintenance Collection', txnId, prefilledAllocs);
+            }
+        })).catch(() => {});
 
     populateUnitDatalist();
     const unitInput = document.getElementById('maintenance-unit-input');
@@ -1252,6 +1264,7 @@ const openInvoicesForPendingUnit = (unitId) =>
 const exportSelectedPendingDues = async () => {
     const rows = selectedPendingRows();
     if (!rows.length) return;
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Pending Dues');
     ws.addRow(['Flat', 'Block', 'Outstanding', 'Open invoices', 'Oldest due', 'Open periods']);

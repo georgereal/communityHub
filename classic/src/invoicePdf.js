@@ -1,9 +1,23 @@
 /**
  * Maintenance invoice PDF generation + email helpers
  */
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import JSZip from 'jszip';
+// jsPDF/autoTable/JSZip are heavy (~600KB minified) and only needed when a user
+// actually generates a PDF — never at page load. Lazy-load once on first use.
+let pdfLibsPromise = null;
+function loadPdfLibs() {
+    if (!pdfLibsPromise) {
+        pdfLibsPromise = Promise.all([
+            import('jspdf'),
+            import('jspdf-autotable'),
+            import('jszip'),
+        ]).then(([jspdfMod, autoTableMod, jszipMod]) => ({
+            jsPDF: jspdfMod.jsPDF,
+            autoTable: autoTableMod.autoTable || autoTableMod.default || autoTableMod,
+            JSZip: jszipMod.default || jszipMod,
+        }));
+    }
+    return pdfLibsPromise;
+}
 import { portalState, supabase } from './store.js';
 import { calcTypeLabel, getInvoiceLines } from './billingHeads.js';
 import { ruleTypeLabel } from './penaltyRules.js';
@@ -104,6 +118,7 @@ export const invoicePdfFilename = (inv) => {
 export async function generateInvoicePdfBlob(invoiceId) {
     const data = await buildInvoicePdfData(invoiceId);
     const { inv, billTo, lines, isCombined, societyName, bank, balance, status } = data;
+    const { jsPDF, autoTable } = await loadPdfLibs();
 
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();
@@ -328,6 +343,7 @@ export async function generateReminderPdfBlob(invoiceId) {
             - new Date(`${inv.due_date || new Date().toISOString().slice(0, 10)}T12:00:00`)) / 86400000,
     ));
 
+    const { jsPDF, autoTable } = await loadPdfLibs();
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();
     const margin = 14;
@@ -429,6 +445,7 @@ export async function emailReminderPdf(invoiceId) {
 
 export async function downloadInvoicePdfsZip(invoiceIds) {
     if (!invoiceIds?.length) throw new Error('Select at least one invoice.');
+    const { JSZip } = await loadPdfLibs();
     const zip = new JSZip();
     const folder = zip.folder('invoices');
 

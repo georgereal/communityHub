@@ -54,7 +54,7 @@ async function loadExternalConnections() {
     const apt = apartmentId();
     if (!apt) return [];
     attemptedApartmentId = apt;
-    const res = await fetch(`/api/external-connections?apartment_id=${encodeURIComponent(apt)}`);
+    const res = await fetch(`/api/integrations/connections?apartment_id=${encodeURIComponent(apt)}`);
     const { ok, json, error } = await readApiJson(res);
     if (!ok) throw new Error(json.error || error || 'Could not load external connections.');
     portalState.admin = portalState.admin || {};
@@ -79,7 +79,7 @@ export async function ensureExternalConnectionsLoaded({ force = false } = {}) {
 }
 
 async function upsertExternalConnectionRow(row) {
-    const res = await fetch('/api/external-connections', {
+    const res = await fetch('/api/integrations/connections', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(row),

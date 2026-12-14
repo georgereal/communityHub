@@ -100,7 +100,7 @@ export function markDomainLoaded(domain) {
 }
 
 /**
- * Apply /api/workspace-boot payload: core state + module/page access maps.
+ * Apply /api/new/workspace-boot payload: core state + module/page access maps.
  */
 export function applyBootPayload(boot = {}) {
     if (boot.core) {

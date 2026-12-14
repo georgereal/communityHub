@@ -327,7 +327,7 @@ export async function fetchApartmentState(apartmentId, domain = 'core', { signal
 }
 
 export async function proxyExternalRequest(url, init = {}) {
-    const res = await fetch('/api/external-proxy', {
+    const res = await fetch('/api/integrations/proxy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         ...API_FETCH_OPTS,

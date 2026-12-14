@@ -2,6 +2,7 @@
  * Finance MPA — Invoices raised
  */
 import fragmentHtml from '../html/invoices-raised.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -12,16 +13,13 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({ page: 'invoices-raised', fragmentHtml });
-        if (!ctx) return;
-
-        setStatus('Loading invoices…');
-        const { loadAccountsInvoicesRaised } = await import('../../financeNew/load.js');
-        await loadAccountsInvoicesRaised();
+                setStatus('Loading invoices…');
+        // Boot pack only (config/categories) — invoice rows are server-paginated
+        // by the page itself; no full-history preload.
+        const { ensureBootMapped } = await import('../../financeNew/load.js');
+        await ensureBootMapped();
 
         const { initAccountsPageChrome } = await import('../../financeNew/accountsChrome.js');
         initAccountsPageChrome('invoices-raised');
@@ -40,4 +38,3 @@ async function main() {
     }
 }
 
-void main();

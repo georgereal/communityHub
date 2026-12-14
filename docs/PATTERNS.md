@@ -580,6 +580,51 @@ reload.
 **Rule.** Never add a page-specific category list — extend the master
 collection (or `INCOME_CATS`/`EXPENSE_CATS` for system defaults).
 
+### Ledger balances are maintained inline on mutations
+
+**What.** `markLedgerBalanceDirty` (`finance-mongo-mutations.js`) no longer just
+flags `needsRecalc` — it immediately runs the incremental
+`recalculateLedgerBalances` (seeds from the last trusted row before
+`dirtyFromDate`, rewrites forward only). The dirty flag survives **only** when
+recalc cannot run at all (opening balance not set). Bulk paths pass
+`_deferRecalc` per row and run one recalc at the end
+(`createTxnsFromBankLines`, `deleteTransactions`, generic transactions
+bulk-upsert).
+
+**Why.** Before this, every bank-row mutation set `needsRecalc` and waited for a
+manual Recalculate click — meanwhile stored `running_balance_after` went stale
+and the badge heuristic stack (passbook-mismatch/missing-balance/closing-drift
+client checks) produced false positives recalc could never clear.
+
+**Client rule.** The ledger "Needs refresh" badge
+(`finances.js` `ledgerNeedsRecalcAction`) reads the server
+`config.ledgerBalance.needsRecalc` flag **only** — no client-side second
+guessing. Passbook↔calc mismatches are a reconciliation concern (unposted or
+mis-ordered bank lines) and belong to the bank-sync screen, not the ledger
+recalc flow — recalculating can never fix them.
+
+### Category/sub-category renames are bulk find-and-replace
+
+**What.** Categories and sub-categories are plain strings embedded in records —
+there are no foreign keys. Renaming is a coordinated bulk replace via
+`POST /api/finance/categories/rename` (mutation `renameFinanceCategoryValue` in
+`finance-mongo-mutations.js`):
+- `kind=category` — replace `cat`/`category` equal to the old string
+- `kind=subcategory` — match the **pair** (`cat` + `sub_category`) and replace
+  both (covers renames and moving a sub-category to a different parent)
+
+**Propagation surface** (keep in sync when new cat-bearing stores appear):
+`ledger_entries`, `vouchers`, and the `finance_config` arrays `subCategories`
+(parent refs + the entry itself, with merge/dedupe when the target already
+exists), `classificationRules` (fields `category`/`sub_category`),
+`expensePlanItems` + `expensePlanRecurring` (fields `cat`/`sub_category`).
+
+**Client.** Admin Categories page (`CategoriesPage.jsx`): editing an existing
+sub-category's name/parent calls the rename mutation instead of a plain upsert;
+the "Rename category" header action handles whole-category renames. Both show
+per-collection updated counts. Never rename by plain config upsert — that
+orphans existing records on the old string.
+
 ### Ledger running-balance overlay on reads
 
 **What.** `loadLedgerPage` (`financeMongo/services/ledgerList.js`) overlays a
@@ -977,8 +1022,11 @@ Behavioral rules:
 
 1. Domain routers derive subpaths from the real request URL. Do not introduce
    rewrite-state query parameters or hidden request fields to communicate routing.
-2. Exact legacy aliases (for example `/api/passbook-jobs`) must be explicit entries
-   in `server/apiRouteDefs.js`; do not hide them inside domain routers.
+2. Cross-domain utility endpoints outside the domain routers (for example
+   `/api/storage`, the public webhooks) must be explicit exact entries in
+   `server/apiRouteDefs.js`; do not hide them inside domain routers. Legacy flat
+   `/api/<name>` integrations aliases were removed — all integrations traffic
+   uses `/api/integrations/*`.
 3. Runtime/server code imports shared pure helpers from `packages/shared` and
    server infrastructure from `packages/server`. It must not depend on implementation
    files under `classic/src` or browser source under `apps/new/src`.
@@ -987,6 +1035,63 @@ Behavioral rules:
 5. Before deployment, `scripts/verify-hetzner-runtime.mjs` must prove that every
    module reachable from `server/index.js` is inside the runtime tree copied to
    Hetzner. This turns missing-file production failures into local deploy failures.
+
+## Finance shell soft navigation
+
+Finance pages live in ONE document (`apps/new/pages/finance/index.html` +
+`apps/new/src/financeApp/shell.js`) with client-side routing under `/finance/*`.
+Behavioral rules:
+
+1. Page modules export `fragmentHtml` + `mount(ctx)` and never self-execute or
+   boot auth — the shell owns boot, chrome, modals, routing, and chart cleanup.
+2. Fragment-DOM wiring (buttons/tables inside the page fragment) must re-run on
+   every mount because the DOM is rebuilt: guard with element-level
+   `dataset.*Wired` on fragment elements, never module-level flags.
+3. Document/modal-level wiring must bind exactly once per document: guard with
+   `document.documentElement.dataset.*` flags. Delegated listeners survive page
+   swaps because they match the live DOM at event time.
+4. `document.addEventListener` inside per-mount wiring leaks one listener per
+   visit — hoist it behind a documentElement-once guard and act on live DOM.
+5. Query strings are read at mount time, never at module load — in the shell a
+   module loads once but each navigation carries its own query.
+   IntersectionObservers/ResizeObservers on fragment elements must be
+   re-targeted (`disconnect()` + observe the live element) on every mount — a
+   module-level observer keeps watching the dead element otherwise.
+   Never use module-level flags or `document.body/documentElement` once-guards
+   around fragment-element wiring — those guards survive the DOM they protect,
+   leaving dead controls on revisit. When an init binds BOTH fragment elements
+   and persistent modal elements (bank-recon), reset the modal DOM per mount
+   (`refreshBankReconModals`) so the whole init can safely re-run instead of
+   splitting the closure.
+6. In-memory financeNew state persists across in-shell navigation; pack loaders
+   (`force: false`) are no-ops after first use. Mutations still invalidate via
+   `reloadFinancePacks`. The sessionStorage packCache only matters for the first
+   load after a full reload.
+7. Server and Vite both serve the shell for any `/finance/*` path, including
+   legacy `.html` URLs — the router strips the suffix. New links must use
+   extensionless paths.
+
+## Server-side apartment read cache
+
+`packages/server/apartmentCache.js` provides a process-local per-apartment cache
+(`cachedApartmentRead` / `invalidateApartmentCache`). Behavior rules:
+
+1. Only non-parameterized reads that are identical for all users of the
+   apartment may be cached (finance: `boot`, `ledgerSummary`, `voucherAggregates`,
+   `loadBilling`, `loadBankImports`, `listBankClassificationRules`; property: `state`;
+   integrations: `connections`; identity: `dashboard-summary`).
+   Paginated/filtered reads (ledger pages, voucher lists) are never cached, and
+   neither is data with freshness requirements the funnels cannot invalidate —
+   e.g. passbook OCR job status (updated by the external webhook, polled by
+   clients) or `workspace-boot` access maps (user-specific, correctness-critical).
+2. Correctness relies on mutation invalidation: every successful non-GET request
+   through the finance router, `propertyHandler`, or `integrationsHandler` drops
+   all cache entries for that apartment. The 60s TTL is only a backstop for
+   writes that bypass the server (scripts, direct Mongo edits).
+3. In-flight dedup: concurrent misses share one loader promise. Do not add
+   per-request caching layers that bypass this dedup.
+4. New mutation endpoints that write finance/property data outside those three
+   funnels must call `invalidateApartmentCache(apartmentId)` explicitly.
 
 When adding an endpoint, first look for the owning domain router. Add a new public
 prefix or exact alias only when the endpoint does not belong under an existing
@@ -1064,3 +1169,177 @@ pivot drilldown query state.
 When adding another pivot target, prefer explicit query parameters parsed by
 the destination page over shared mutable module state; MPAs load in separate
 documents and must survive login redirects and full-page refreshes.
+
+## 29. MPA entry modules must self-guard their auto-run
+
+Rolldown (vite 8) merges modules into shared chunks by usage, not by page
+boundary. Because shared app-shell modules (`appShell/routes.js`,
+`appShell/chrome.js`, `appShell/workspaceBoot.js`) statically import
+`financeApp/session.js` for route constants, the finance entry graph ends up
+inside chunks that **every MPA entry also statically imports**. A shared chunk
+executes in full when any module in it is imported — so an unconditional
+top-level auto-run (e.g. `void main()`) in an entry module fires on **every
+page of the site**, not just its own page.
+
+This caused a production incident (2025-12): the finance shell booted on the
+home dashboard, matched no finance route, fell back to mounting ledger (title
+became "Ledger · CommunityHub" on `/`), and its boot logic reloaded the
+document every ~3 seconds.
+
+**Rule:** any MPA entry module with a top-level auto-run must first verify it
+is running in its own document. The finance shell does this in
+`apps/new/src/financeApp/shell.js` by checking the `data-finance-app`
+attribute baked into its own HTML template (falling back to the `/finance`
+path prefix):
+
+```js
+if (document.documentElement.dataset.financeApp === '1' || location.pathname.startsWith('/finance')) {
+  void main()
+}
+```
+
+When adding a new MPA entry: either embed a marker attribute in the page's
+HTML template and gate the auto-run on it, or gate on the pathname. Never rely
+on "this module is only imported by its own entry" — chunk merging violates
+that assumption.
+
+Separately, prefer keeping entry-only modules (shell boot, page mounters) out
+of the import graph of shared app-shell modules. Static imports of
+`financeApp/*` from `appShell/*` are what pulled the finance entry graph into
+the shared chunk in the first place; treat that as a smell even though the
+guard now prevents incorrect execution.
+
+## 30. NoBroker invoices — server-driven table, slim API, lazy raw snapshots
+
+The invoices-raised table is **fully server-driven**: filtering (the expression
+grammar `>1000` / ranges / substrings), the fixed sort (month desc, unit numeric
+asc), pagination, filtered counts and raised sums all happen in the list API
+(`nbMatchesFilter`/`nbColumnValue` in `finance-mongo.js` — ported verbatim from
+the former client implementation). The client only renders loaded pages,
+debounces filter inputs into refetches, and appends pages via infinite scroll.
+Do NOT reintroduce client-side filtering of a full-history download; when
+adding a column, teach `nbColumnValue` how to extract it.
+
+Query params: `limit`/`offset`, `f_<colkey>=<expr>` per column filter,
+`drill_charge`/`drill_from`/`drill_to`/`drill_month` for the reports pivot
+handoff, `id` for a single row with raw, `include_raw=1`, `raw_keys=1`.
+The router forwards `f_*`/`drill_*` params via a prefix passthrough.
+
+`GET /api/finance/nobroker` excludes the `raw` spreadsheet snapshot by default
+(Mongo projection `{ raw: 0 }`) because raw is ~55% of the row payload and only
+powers opt-in display features. Modes:
+
+- **Default (slim)** — all normalized fields incl. `resident_name`, `charges`,
+  `total_raised`. Used by the invoices-raised table, reports, property units.
+- **`include_raw=1`** — full rows. The invoices-raised page passes this on page
+  fetches whenever any `raw:` column is visible, so raw values only ever cost
+  one page of rows. The details modal instead lazy-fetches its single row by
+  `id` (which always includes raw).
+- **`raw_keys=1`** — server-side aggregation returning the distinct raw key
+  set only (~1kB). Powers the "All Excel columns" picker group without
+  shipping any row data; fetched eagerly at page init since it is tiny.
+
+`resident_name` is denormalized at import time from raw alias columns
+(`RESIDENT_ALIASES` in `nobrokerInvoicesRaised.js`); legacy rows were backfilled
+by `scripts/backfill-nobroker-resident-names.mjs`. Client code must NOT dig
+through `row.raw` for names — use `resident_name` only.
+
+The pack cache (`packCache.js`) strips `raw` before persisting nobroker rows to
+sessionStorage, so lazily merged blobs never re-enter the cache.
+
+**Query-param allowlist caveat:** `apps/new/api/finance/router.js` builds its
+query object from an explicit `getQueryParam` allowlist — new query params MUST
+be added there or they are silently dropped (this once broke the `unit_number`
+filter on the property units page).
+
+## 31. Dense data tables must fit the viewport — wrap, cap, and overflow-menu actions
+
+Wide data grids (bills table: 11 columns) must fit the page width at normal
+desktop resolutions (down to ~1024px content windows) — no page-level horizontal
+overflow, no internal table scroll. Techniques used on the bills table
+(`#fn-subview-finance-docs`, `financeDocuments.js`):
+
+- **Long unbreakable tokens** (bank UPI/NEFT narrations like
+  `eTXN/To:257010100009451/Water` in payment refs) blow out column min-content.
+  The particulars/payment cells use `overflow-wrap: anywhere` plus `max-width`
+  caps so they wrap instead of forcing the table wide.
+- **Row actions overflow menu:** never show more than 2–3 inline row buttons.
+  The bills table keeps link/unlink + view inline and puts the rest (attach,
+  cash float, edit, delete) in a per-row `⋮` kebab menu
+  (`.fdoc-attach-menu.fdoc-row-menu`, fixed-position, closes on outside
+  click/Escape). Menu items keep the same `data-fdoc-*` attributes so the
+  existing tbody click delegation handles them unchanged.
+- **Actions cell:** `white-space: nowrap; width: 1%` — shrink-to-fit column
+  that never wraps or stretches.
+- **Narrow desktops (768–1150px):** media query drops the redundant wallet
+  column (derivable from the payment-mode cell) and tightens padding/caps.
+  Prefer dropping genuinely redundant columns over shrinking everything.
+
+When adding columns to dense tables, verify fit at 1024/1280/1440 — column
+min-contents (including header labels with filter carets) are what overflow,
+not preferred widths.
+
+### Ledger table (`#fn-subview-ledger`) — fixed layout, pins are exact
+
+The ledger grid (`ledgerTable.js`, `.bank-recon-table--ledger`) uses
+`table-layout: fixed; width: 100%` — column widths come **only** from the
+`width` on the header `th` cells, and content can never force a column wider.
+Do not use auto layout here: it distributes viewport slack proportionally into
+flexible content columns (the description ballooned to 420px+) and ignores
+cell `max-width` caps.
+
+- Every column's width is pinned in `style.css` / overridden ledger-scoped in
+  `ledgerSync.css` **with element-qualified selectors** (`th.`/`td.` prefixes —
+  the generic pins are element-qualified, so plain class selectors lose the
+  cascade). `min-width`/`max-width` are irrelevant in fixed layout.
+- The description and classify (category/vendor) columns are `width: auto` —
+  fixed layout splits leftover viewport width equally between them, so both
+  grow on wider screens. Every other column must be pinned or the widths
+  won't sum at every size.
+- **Headers must carry the same `--*` modifier class as the body cells** —
+  fixed layout reads widths from the header row only. The passbook column once
+  collapsed to 84px because its `th` only had `--num` while the `td`s had
+  `--passbook`.
+- The description is single-line `text-overflow: ellipsis` (full text in the
+  `title` tooltip) — bank narrations are long unbreakable tokens that otherwise
+  wrap rows to 4-5 lines. Clicking the description toggles
+  `.ledger-desc-text--open` (pre-wrap expansion) via the tbody delegation.
+- The table shell (`#ledger-table-shell`) is `overflow: visible` — scrolling
+  happens at the page (`.content-view`) level, per design; the sticky `thead`
+  sticks within `.content-view` as scroll container.
+- Row actions are progressive: bill + edit + `⋮` menu always inline; cash
+  float steps inline at ≥1151px, omit-from-reports + delete at ≥1440px
+  (`.ledger-row-extra--*` buttons, `display: none` below the breakpoints).
+  The actions column pin grows per breakpoint (7.25/9.25/13.25rem) to match
+  the visible count. Inline extras reuse the menu-item classes
+  (`ledger-cash-float-btn` etc.) so the `closest()`-based delegation handles
+  them unchanged, and the `⋮` menu always carries every action.
+- Narrow desktops (768–1150px) shrink the passbook/date/type/desc pins.
+
+## 32. Finance page loads — server-enriched rows, no data-pack waterfalls
+
+Finance MPA pages must not waterfall multiple collection dumps on mount.
+The ledger page load is exactly three parallel calls — `boot` (memory-cached
+server-side per apartment, invalidated on any mutation), `ledger` (one page
+of rows), `ledger/summary` (KPI cards). Rules that keep it that way:
+
+- **Rows arrive self-contained.** `loadLedgerPage` server-side joins each
+  row's matched bank statement line onto `row.bank_line` (match state,
+  passbook/computed balance, mismatch flag, order/OCR indexes) using a slim
+  projection and the same live opening-balance walk the client used to run —
+  recon badges, the passbook column, and OCR row numbers render without the
+  bank_imports pack. Never reintroduce a full client-side collection dump
+  for data that is a static or walk-computable fact of the row.
+- **Feature-gated lazy loads.** The full imports pack loads only if the user
+  enables the passbook row-order column (same-day reorder peers genuinely
+  need every statement line); billing invoices load only when the maintenance
+  allocation editor opens. The Bank Sync page loads its own packs.
+- **`boot` carries no collection counts** — they cost five count scans per
+  cold boot and fed nothing but a legacy debug string.
+- **Expensive derived state is cache-wrapped.** `computeLedgerRunningBalances`
+  rescans the whole ledger + imports; it is wrapped in `cachedApartmentRead`
+  (mutation-invalidated) — otherwise a stuck `needsRecalc` flag makes every
+  infinite-scroll page rescan everything.
+- Endpoint implementations fire independent queries in one `Promise.all`
+  batch — sequential round trips are the dominant latency cost when server
+  and Atlas are in different regions.

@@ -4,7 +4,7 @@ import { fnFinances, ensureFnClassicShape } from './classicState.js';
  * Financial Reports — balance reconciliation, raised/income/expense pivots,
  * and income/expense trend projections.
  *
- * Heavy siblings (bank recon / docs / ledger filter / nobroker) are lazy-loaded
+ * Heavy siblings (bank recon / docs / ledger filter) are lazy-loaded
  * so the reports MPA does not pull those graphs on first paint.
  */
 import { portalState } from '../store.js';
@@ -12,8 +12,6 @@ import { normalizeCategoryKey, categoryDisplayLabel } from '../expenseCategories
 import {
     getCashExpenseReportingMode,
     setCashExpenseReportingMode,
-    isBankPettyFunding,
-    isCashDeskSpend,
 } from './cashFloat.js';
 import { fetchFinanceNewReport } from './api.js';
 import { getFinanceNew } from './state.js';
@@ -34,8 +32,6 @@ export { applyBookBalancePack, hasBookBalancePack };
 let bankReconApi = null;
 /** @type {typeof import('./financeDocuments.js')|null} */
 let financeDocsApi = null;
-/** @type {typeof import('./nobrokerInvoicesRaised.js')|null} */
-let nobrokerApi = null;
 
 async function ensureBankReconApi() {
     if (!bankReconApi) bankReconApi = await import('./bankReconciliation.js');
@@ -44,10 +40,6 @@ async function ensureBankReconApi() {
 async function ensureFinanceDocsApi() {
     if (!financeDocsApi) financeDocsApi = await import('./financeDocuments.js');
     return financeDocsApi;
-}
-async function ensureNobrokerApi() {
-    if (!nobrokerApi) nobrokerApi = await import('./nobrokerInvoicesRaised.js');
-    return nobrokerApi;
 }
 
 /** Ensure bank recon + bills helpers for book-balance KPIs (expense plan, etc.). */
@@ -69,12 +61,6 @@ const getOpenExpenseDocuments = () => financeDocsApi?.getOpenExpenseDocuments?.(
 const getChequeReadyExpenseDocuments = () => financeDocsApi?.getChequeReadyExpenseDocuments?.() || [];
 const getOpenChequeExpenseDocuments = () => financeDocsApi?.getOpenChequeExpenseDocuments?.() || [];
 const isChequeFinanceDocument = (d) => financeDocsApi?.isChequeFinanceDocument?.(d) || false;
-const cashBillsAsReportExpenses = () => financeDocsApi?.cashBillsAsReportExpenses?.() || [];
-const getNoBrokerInvoicesRaised = () => nobrokerApi?.getNoBrokerInvoicesRaised?.() || [];
-const buildRaisedInvoicesStack = (months, invoices) => {
-    if (nobrokerApi?.buildRaisedInvoicesStack) return nobrokerApi.buildRaisedInvoicesStack(months, invoices);
-    return { heads: [], series: {}, monthTotals: months.map(() => 0) };
-};
 
 const formatMoney = (n) => {
     const v = parseFloat(n || 0);
@@ -252,15 +238,6 @@ const buildMonthRange = (count, endDate = new Date()) => {
     return months;
 };
 
-const txnInMonths = (txn, months) => {
-    const d = new Date(txn.date);
-    const y = d.getFullYear();
-    const m = d.getMonth();
-    return months.some((mo) => mo.y === y && mo.m === m);
-};
-
-const filterTxnsInMonthRange = (txns, months) => txns.filter((t) => txnInMonths(t, months));
-
 const sumUnmatchedStatementNet = () => {
     let net = 0;
     getUnmatchedBankLines().forEach((line) => {
@@ -354,235 +331,24 @@ export const buildCollectionGapSeries = ({
     return { collectionGapOpening: open, maintCollected, collectionGap };
 };
 
-const buildLocalRaisedByMonth = (invoices) => {
-    const raisedByMonth = {};
-    (invoices || []).forEach((inv) => {
-        const bm = String(inv.billing_month || '').slice(0, 7);
-        if (!/^\d{4}-\d{2}$/.test(bm)) return;
-        const charges = inv.charges && typeof inv.charges === 'object' ? inv.charges : {};
-        let rowTotal = 0;
-        Object.values(charges).forEach((raw) => {
-            rowTotal += Math.abs(parseFloat(raw) || 0);
-        });
-        if (rowTotal < 0.001 && inv.total_raised != null) {
-            rowTotal = Math.abs(parseFloat(inv.total_raised) || 0);
-        }
-        if (rowTotal < 0.001) return;
-        raisedByMonth[bm] = round2((raisedByMonth[bm] || 0) + rowTotal);
-    });
-    return raisedByMonth;
-};
-
-const buildLocalMaintCollectedByMonth = () => {
-    const byMonth = {};
-    filterIncome().forEach((t) => {
-        if (String(t.cat || '') !== 'Maintenance Collection') return;
-        const mk = monthKeyFromDate(t.date);
-        if (!mk) return;
-        byMonth[mk] = round2((byMonth[mk] || 0) + Math.abs(parseFloat(t.amount) || 0));
-    });
-    return byMonth;
-};
-
 /** Snapshot of report pivots/stacks using the same filters as the on-screen reports. */
 export const getFinanceReportsExportSnapshot = () => {
-  if (analyticsPack) {
-    return {
-      months: analyticsPack.months,
-      settings: analyticsPack.settings,
-      raised: analyticsPack.raised,
-      income: analyticsPack.income,
-      expense: analyticsPack.expense,
-      monthly: analyticsPack.monthly,
-      collectionGapOpening: analyticsPack.collectionGapOpening
-        || normalizeCollectionGapOpening(getFinanceNew()?.config?.collectionGapOpening),
-    };
+  if (!analyticsPack) {
+    throw new Error('Report aggregates are not loaded yet — open Financial Reports first.');
   }
-  const settings = getSettings();
-  const months = buildMonthRange(settings.monthCount);
-
-  const invoices = getNoBrokerInvoicesRaised();
-  const { heads, series, monthTotals: raisedMonthTotals } = buildRaisedInvoicesStack(months, invoices);
-  const raisedRows = heads.map((head) => {
-    const cells = (series[head] || months.map(() => 0)).map((v) => Math.round((v || 0) * 100) / 100);
-    const total = cells.reduce((a, b) => a + b, 0);
-    return { key: head, label: head, cells, total };
-  }).filter((r) => r.total > 0.001);
-
-  const incomeTxns = filterTxnsInMonthRange(filterIncome(), months);
-  const incomePivot = buildIncomePivot(months, 'cat', incomeTxns);
-
-  const expenseTxns = filterTxnsInMonthRange(
-    filterExpenses(settings.sheetOnly, settings.cashExpenseReporting),
-    months,
-  );
-  const expensePivot = buildExpensePivot(expenseTxns, months, settings.pivotDimension);
-
-  const incomeMonthTotals = monthlyTotals(incomeTxns, months).map((v) => Math.round(v * 100) / 100);
-  const expenseMonthTotals = monthlyTotals(expenseTxns, months).map((v) => Math.round(v * 100) / 100);
-  const raisedTotals = (raisedMonthTotals || months.map(() => 0)).map((v) => Math.round((v || 0) * 100) / 100);
-
-  const gapPack = buildCollectionGapSeries({
-    months,
-    raisedByMonth: buildLocalRaisedByMonth(invoices),
-    maintCollectedByMonth: buildLocalMaintCollectedByMonth(),
-    opening: getCollectionGapOpeningLocal(),
-  });
-
   return {
-    months,
-    settings,
-    raised: {
-      rows: raisedRows,
-      invoiceCount: invoices.length,
-    },
-    income: {
-      rows: incomePivot.rows,
-      entryCount: incomeTxns.length,
-    },
-    expense: {
-      rows: expensePivot.rows,
-      entryCount: expenseTxns.length,
-    },
-    monthly: {
-      raised: raisedTotals,
-      income: incomeMonthTotals,
-      expense: expenseMonthTotals,
-      net: incomeMonthTotals.map((v, i) => Math.round((v - expenseMonthTotals[i]) * 100) / 100),
-      maintCollected: gapPack.maintCollected,
-      collectionGap: gapPack.collectionGap,
-    },
-    collectionGapOpening: gapPack.collectionGapOpening,
+    months: analyticsPack.months,
+    settings: analyticsPack.settings,
+    raised: analyticsPack.raised,
+    income: analyticsPack.income,
+    expense: analyticsPack.expense,
+    monthly: analyticsPack.monthly,
+    collectionGapOpening: analyticsPack.collectionGapOpening
+      || normalizeCollectionGapOpening(getFinanceNew()?.config?.collectionGapOpening),
   };
 };
 
-const filterExpenses = (structuredOnly, cashExpenseReporting = 'petty_bank') => {
-    const txns = fnFinances().txns || [];
-
-    if (cashExpenseReporting === 'cash_detail') {
-        // Bank Petty Cash = float transfer (not an expense). Cash desk ledger spends are
-        // replaced by Bills & receipts categories for reporting.
-        const ledger = txns.filter((t) => {
-            if (t.type !== 'OUT' || !isReportableTxn(t)) return false;
-            if (isBankPettyFunding(t)) return false;
-            if (isCashDeskSpend(t)) return false;
-            if (structuredOnly && !isStructuredExpense(t)) return false;
-            return true;
-        });
-        const bills = cashBillsAsReportExpenses().filter(isReportableTxn);
-        return [...ledger, ...bills];
-    }
-
-    // Default: bank Petty Cash stays in expense reports (lump-sum behaviour).
-    return txns.filter((t) => {
-        if (t.type !== 'OUT' || !isReportableTxn(t)) return false;
-        if (structuredOnly && !isStructuredExpense(t)) return false;
-        return true;
-    });
-};
-
-const filterIncome = () =>
-    (fnFinances().txns || []).filter((t) => t.type === 'IN' && isReportableTxn(t));
-
-const monthlyTotals = (txns, months) =>
-    months.map(({ y, m }) =>
-        txns
-            .filter((t) => {
-                const d = new Date(t.date);
-                return d.getFullYear() === y && d.getMonth() === m;
-            })
-            .reduce((s, t) => s + (parseFloat(t.amount) || 0), 0),
-    );
-
-/** Ledger / bill wallet for Cash vs Bank reporting (anything not BANK → CASH). */
-const reportWallet = (txn) =>
-    String(txn?.wallet || '').toUpperCase() === 'BANK' ? 'BANK' : 'CASH';
-
 const walletGroupLabel = (wallet) => (wallet === 'BANK' ? 'Bank' : 'Cash');
-
-const WALLET_CAT_SEP = '|';
-
-const pivotKey = (txn, dimension) => {
-    if (dimension === 'sub_category') return txn.sub_category?.trim() || '(none)';
-    if (dimension === 'vendor') return txn.vendor_name?.trim() || '(none)';
-    if (dimension === 'wallet_cat') {
-        const cat = normalizeCategoryKey(txn.cat || 'Other');
-        return `${reportWallet(txn)}${WALLET_CAT_SEP}${cat}`;
-    }
-    return normalizeCategoryKey(txn.cat || 'Other');
-};
-
-const buildCategoryPivot = (txns, months, dimension) => {
-    const rowKeys = [...new Set(txns.map((t) => pivotKey(t, dimension)))].sort((a, b) =>
-        a.localeCompare(b),
-    );
-    const rows = rowKeys.map((key) => {
-        const cells = months.map(({ y, m }) =>
-            txns
-                .filter((t) => pivotKey(t, dimension) === key)
-                .filter((t) => {
-                    const d = new Date(t.date);
-                    return d.getFullYear() === y && d.getMonth() === m;
-                })
-                .reduce((s, t) => s + (parseFloat(t.amount) || 0), 0),
-        );
-        const total = cells.reduce((a, b) => a + b, 0);
-        return {
-            key,
-            label: dimension === 'cat' || dimension === 'category' ? labelForCat(key) : key,
-            cells,
-            total,
-        };
-    });
-    const colTotals = months.map((_, i) => rows.reduce((s, r) => s + r.cells[i], 0));
-    const grandTotal = colTotals.reduce((a, b) => a + b, 0);
-    return { rows: rows.filter((r) => r.total > 0.001), colTotals, grandTotal };
-};
-
-/** Cash / Bank as parent rows, categories nested underneath (expense pivot only). */
-const buildWalletCategoryPivot = (txns, months) => {
-    const rows = [];
-    for (const wallet of ['CASH', 'BANK']) {
-        const walletTxns = txns.filter((t) => reportWallet(t) === wallet);
-        const { rows: catRows } = buildCategoryPivot(walletTxns, months, 'cat');
-        if (!catRows.length) continue;
-
-        const groupCells = months.map((_, i) => catRows.reduce((s, r) => s + r.cells[i], 0));
-        const groupTotal = groupCells.reduce((a, b) => a + b, 0);
-        rows.push({
-            key: wallet,
-            label: walletGroupLabel(wallet),
-            cells: groupCells,
-            total: groupTotal,
-            rowKind: 'wallet-group',
-            wallet,
-        });
-        catRows.forEach((r) => {
-            rows.push({
-                key: `${wallet}${WALLET_CAT_SEP}${r.key}`,
-                label: r.label,
-                cells: r.cells,
-                total: r.total,
-                rowKind: 'wallet-cat',
-                wallet,
-                categoryKey: r.key,
-            });
-        });
-    }
-
-    const leafRows = rows.filter((r) => r.rowKind === 'wallet-cat');
-    const colTotals = months.map((_, i) => leafRows.reduce((s, r) => s + r.cells[i], 0));
-    const grandTotal = colTotals.reduce((a, b) => a + b, 0);
-    return { rows, colTotals, grandTotal };
-};
-
-const buildIncomePivot = (months, dimension = 'cat', incomeTxns = filterIncome()) =>
-    buildCategoryPivot(incomeTxns, months, dimension);
-
-const buildExpensePivot = (expenses, months, dimension) =>
-    (dimension === 'wallet_cat'
-        ? buildWalletCategoryPivot(expenses, months)
-        : buildCategoryPivot(expenses, months, dimension));
 
 /** Leaf rows for charts / top-N (skip Cash/Bank group headers). */
 const expenseRowsForChart = (rows) =>
@@ -650,9 +416,6 @@ const reconcileStackRowsToMonthly = (rows, monthlyTotals, monthCount) => {
     }
     return list.filter((r) => (r.total > 0.001) || (r.cells || []).some((v) => v > 0.001));
 };
-
-const seriesCellsOrZero = (cells, monthCount) =>
-    Array.from({ length: monthCount }, (_, i) => Number(cells?.[i]) || 0);
 
 /** Classic raised chart prefers known charge heads, then rolls the rest into Other. */
 const RAISED_CHART_PREFERRED = [
@@ -808,42 +571,6 @@ const renderRaisedInvoicesPivot = (months, pack = analyticsPack) => {
     });
     return;
   }
-
-  const invoices = getNoBrokerInvoicesRaised();
-  const { heads, series } = buildRaisedInvoicesStack(months, invoices);
-  const files = [...new Set(invoices.map((r) => r.source_file).filter(Boolean))];
-
-  if (metaEl) {
-    if (!invoices.length) {
-      metaEl.innerHTML = '';
-    } else {
-      metaEl.innerHTML = [
-        `<span class="fa-meta-chip">${invoices.length} invoice row(s)</span>`,
-        files[0] ? `<span class="fa-meta-chip" title="${escAttr(files[0])}">${escAttr(files[0])}</span>` : '',
-      ].filter(Boolean).join('');
-    }
-  }
-
-  const rows = heads.map((head) => {
-    const cells = series[head] || months.map(() => 0);
-    const total = cells.reduce((a, b) => a + b, 0);
-    return { key: head, label: head, cells, total };
-  }).filter((r) => r.total > 0.001);
-
-  renderPivotTable({
-    el,
-    metaEl: null,
-    rows,
-    months,
-    dimension: 'charge',
-    type: 'IN',
-    clickable: true,
-    clickTarget: 'invoices',
-    clickTitle: 'View matching invoice rows',
-    emptyMessage: invoices.length
-      ? 'No raised amounts in this month range.'
-      : 'No raised-invoice data yet. Open the Invoices Raised tab to upload the monthly Excel export.',
-  });
 };
 
 const buildCombinedChartDatasets = (months, sheetOnly, pivotDimension, cashExpenseReporting = 'petty_bank') => {
@@ -898,56 +625,7 @@ const buildCombinedChartDatasets = (months, sheetOnly, pivotDimension, cashExpen
         ];
     }
 
-    const incomeRows = topCategoryRows(buildIncomePivot(months, 'cat', filterTxnsInMonthRange(filterIncome(), months)).rows, 6);
-    const expenseRows = topCategoryRows(
-        expenseRowsForChart(
-            buildExpensePivot(
-                filterTxnsInMonthRange(filterExpenses(sheetOnly, cashExpenseReporting), months),
-                months,
-                pivotDimension,
-            ).rows,
-        ),
-        6,
-    );
-    const { heads: raisedHeads, series: raisedSeries, monthTotals: raisedMonthTotals } = buildRaisedInvoicesStack(months);
-    const raisedSource = raisedHeads.map((head) => ({
-        key: head,
-        label: head,
-        cells: seriesCellsOrZero(raisedSeries[head], monthCount),
-        total: (raisedSeries[head] || []).reduce((a, b) => a + (b || 0), 0),
-    }));
-    const raisedRows = reconcileStackRowsToMonthly(
-        topCategoryRows(raisedSource, 8),
-        raisedMonthTotals,
-        monthCount,
-    );
-
-    return [
-        ...raisedRows.map((row) => ({
-            label: `Raised: ${row.label}`,
-            data: row.cells,
-            stack: 'raised',
-            backgroundColor: colorForRaisedHead(row.key),
-            borderWidth: 0,
-            borderRadius: 2,
-        })),
-        ...incomeRows.map((row) => ({
-            label: `In: ${row.label}`,
-            data: row.cells,
-            stack: 'income',
-            backgroundColor: colorForKey(row.key, 'income'),
-            borderWidth: 0,
-            borderRadius: 2,
-        })),
-        ...expenseRows.map((row) => ({
-            label: `Out: ${row.label}`,
-            data: row.cells,
-            stack: 'expense',
-            backgroundColor: colorForKey(row.key, 'expense'),
-            borderWidth: 0,
-            borderRadius: 2,
-        })),
-    ];
+    return [];
 };
 
 
@@ -1086,10 +764,8 @@ const renderProjectionSummary = (months, sheetOnly, projectCount, cashExpenseRep
         incomeTotals = analyticsPack.monthly.income || [];
         expenseTotals = analyticsPack.monthly.expense || [];
     } else {
-        const expenses = filterTxnsInMonthRange(filterExpenses(sheetOnly, cashExpenseReporting), months);
-        const income = filterTxnsInMonthRange(filterIncome(), months);
-        expenseTotals = monthlyTotals(expenses, months);
-        incomeTotals = monthlyTotals(income, months);
+        incomeTotals = [];
+        expenseTotals = [];
     }
 
     const projIncome = averageProject(incomeTotals, projectCount);
@@ -1956,19 +1632,6 @@ const renderPivotTable = ({
       </table>`;
 };
 
-const expenseSourceCounts = (months, sheetOnly) => {
-    const inRangeOut = (fnFinances().txns || []).filter(
-        (t) => t.type === 'OUT' && txnInMonths(t, months),
-    );
-    const reportable = inRangeOut.filter(isReportableTxn);
-    const inPivot = sheetOnly ? reportable.filter(isStructuredExpense) : reportable;
-    const fromSheet = inPivot.filter(isExpenseFromSheet).length;
-    const fromBank = inPivot.filter((t) => isExpenseFromBankRecon(t) && !isExpenseFromSheet(t)).length;
-    const excludedFromReports = inRangeOut.filter((t) => t.exclude_from_reports).length;
-    const manualOmitted = sheetOnly ? reportable.filter((t) => !isStructuredExpense(t)).length : 0;
-    return { fromSheet, fromBank, excludedFromReports, manualOmitted, inPivot: inPivot.length };
-};
-
 const pivotRangeFromMonths = (months) => {
     if (!months.length) return {};
     const start = months[0];
@@ -2017,30 +1680,6 @@ const renderIncomePivot = (months) => {
         });
         return;
     }
-
-    const income = filterTxnsInMonthRange(filterIncome(), months);
-    const excludedCount = (fnFinances().txns || []).filter(
-        (t) => t.type === 'IN' && t.exclude_from_reports && txnInMonths(t, months),
-    ).length;
-
-    if (metaEl) {
-        metaEl.innerHTML = excludedCount
-            ? `<span class="fa-meta-chip">${income.length} in reports</span>
-               <span class="fa-meta-chip">${excludedCount} excluded from reports</span>`
-            : `<span class="fa-meta-chip">${income.length} income entries</span>`;
-    }
-
-    const { rows } = buildIncomePivot(months, 'cat', income);
-    renderPivotTable({
-        el,
-        metaEl,
-        rows,
-        months,
-        dimension: 'cat',
-        type: 'IN',
-        clickable: true,
-        emptyMessage: 'No income in this range.',
-    });
 };
 
 const renderExpensePivot = (months, dimension, sheetOnly, cashExpenseReporting = 'petty_bank') => {
@@ -2075,37 +1714,6 @@ const renderExpensePivot = (months, dimension, sheetOnly, cashExpenseReporting =
         });
         return;
     }
-
-    const expenses = filterTxnsInMonthRange(filterExpenses(sheetOnly, cashExpenseReporting), months);
-    const { fromSheet, fromBank, excludedFromReports, manualOmitted } = expenseSourceCounts(months, sheetOnly);
-
-    if (metaEl) {
-        const chips = [];
-        if (sheetOnly) {
-            chips.push(expenseMetaChip(fromSheet, 'from expense sheets', 'sheet', 'fa-meta-chip--sheet'));
-            chips.push(expenseMetaChip(fromBank, 'from bank reconciliation', 'bank'));
-            chips.push(renderOmittedMetaChip(manualOmitted, excludedFromReports));
-        } else {
-            chips.push(`<span class="fa-meta-chip">${expenses.length} in period (${fromSheet} sheets, ${fromBank} bank)</span>`);
-            chips.push(expenseMetaChip(excludedFromReports, 'excluded from reports', 'excluded-reports'));
-        }
-        if (dimension === 'wallet_cat' && cashExpenseReporting !== 'cash_detail') {
-            chips.push('<span class="fa-meta-chip fa-meta-chip--hint">Turn on Cash bills by category to put cash bills under Cash</span>');
-        }
-        metaEl.innerHTML = chips.filter(Boolean).join('\n               ');
-    }
-
-    const { rows } = buildExpensePivot(expenses, months, dimension);
-    renderPivotTable({
-        el,
-        metaEl,
-        rows,
-        months,
-        dimension,
-        type: 'OUT',
-        clickable: true,
-        emptyMessage: `No expenses in this range${sheetOnly ? ' from expense sheets or bank reconciliation' : ''}. Post debits from Bank reconciliation or sync your expense spreadsheet from Admin → Spreadsheet Sync.`,
-    });
 };
 
 const invoiceMonthKey = (year, zeroBasedMonth) =>
@@ -2123,7 +1731,7 @@ const openInvoiceRowsFromPivot = (filter) => {
         params.set('to', invoiceMonthKey(filter.rangeEnd.getFullYear(), filter.rangeEnd.getMonth()));
     }
 
-    const path = FINANCE_PAGES['invoices-raised']?.path || '/finance/invoices-raised.html';
+    const path = FINANCE_PAGES['invoices-raised']?.path || '/finance/invoices-raised';
     const url = `${path}?${params.toString()}`;
     void import('../appShell/forceDocumentNav.js').then((m) => {
         m.forceDocumentNavigation(url);
@@ -2421,10 +2029,25 @@ function initReportsSettings() {
         setOpen(panel.hidden);
     });
     panel.addEventListener('click', (e) => e.stopPropagation());
-    document.addEventListener('click', () => setOpen(false));
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') setOpen(false);
-    });
+    // Document-level listeners must not accumulate across shell mounts —
+    // bind once per document; they act on the live DOM at event time.
+    if (document.documentElement.dataset.fnFaSettingsDocWired !== '1') {
+        document.documentElement.dataset.fnFaSettingsDocWired = '1';
+        document.addEventListener('click', () => {
+            const livePanel = document.getElementById('fn-fa-settings-panel');
+            const liveBtn = document.getElementById('fn-fa-settings-btn');
+            if (!livePanel || livePanel.hidden) return;
+            livePanel.hidden = true;
+            liveBtn?.setAttribute('aria-expanded', 'false');
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            const livePanel = document.getElementById('fn-fa-settings-panel');
+            if (!livePanel || livePanel.hidden) return;
+            livePanel.hidden = true;
+            document.getElementById('fn-fa-settings-btn')?.setAttribute('aria-expanded', 'false');
+        });
+    }
 }
 
 export const initFinanceAnalyticsUi = () => {

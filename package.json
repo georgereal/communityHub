@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/verify-build-chunks.mjs",
-    "preview": "vite preview",
+    "preview": "COMMUNITYHUB_ENV_FILE=.env.local PORT=3100 node server/index.js",
     "start": "node server/index.js",
     "deploy:hetzner": "bash scripts/deploy/deploy-hetzner.sh",
     "bootstrap:hetzner": "bash scripts/deploy/bootstrap-hetzner.sh",
@@ -25,7 +25,8 @@
     "check:import-boundary": "node scripts/check-import-boundary.mjs",
     "setup:hooks": "node scripts/git-hooks/install-hooks.js",
     "verify:server-api": "node scripts/verify-server-api.mjs",
-    "verify:hetzner-runtime": "node scripts/verify-hetzner-runtime.mjs"
+    "verify:hetzner-runtime": "node scripts/verify-hetzner-runtime.mjs",
+    "preview:vite": "vite preview"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

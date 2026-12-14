@@ -28,11 +28,18 @@ export function getMongoEnv() {
  * Idle lifetime stays long so the server does not reconnect on every request.
  * Selection and connect fail in a few seconds so a dead Atlas handshake does not
  * pin requests indefinitely.
+ *
+ * Pool sizing: this is a single long-running Node process (Hetzner), so the
+ * pool must serve concurrent in-flight requests in parallel. maxPoolSize 1
+ * (a serverless-era constraint) serializes every Mongo round trip in the
+ * process behind one socket — each Atlas RTT is ~25ms and a finance page load
+ * issues 20+ queries across concurrent endpoints, which then take seconds.
+ * 10 connections per process is trivially within Atlas capacity.
  */
 export function getMongoClientOptions() {
     return {
-        maxPoolSize: 1,
-        minPoolSize: 0,
+        maxPoolSize: 10,
+        minPoolSize: 2,
         maxIdleTimeMS: 600_000,
         serverSelectionTimeoutMS: 4_000,
         connectTimeoutMS: 5_000,

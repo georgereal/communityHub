@@ -294,6 +294,7 @@ export async function postFinanceMongoMutation(action, payload = {}) {
         linkFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/link', { method: 'POST', body: p }),
         unlinkFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/unlink', { method: 'POST', body: p }),
         syncFinanceDocumentCategories: () => financeNewFetch('/api/finance/vouchers/sync-categories', { method: 'POST', body: p }),
+        renameFinanceCategoryValue: () => financeNewFetch('/api/finance/categories/rename', { method: 'POST', body: p }),
 
         setCashFloatFlag: () => financeNewFetch('/api/finance/cash-float/flag', { method: 'POST', body: p }),
         saveCashFloatOpening: () => financeNewFetch('/api/finance/cash-float/opening', { method: 'POST', body: p }),

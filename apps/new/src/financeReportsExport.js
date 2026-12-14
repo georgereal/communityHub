@@ -2,7 +2,6 @@
  * Export Financial Reports (current toolbar filters) to Excel:
  * monthly stacks chart image + summary + raised / income / expense breakdowns.
  */
-import ExcelJS from 'exceljs';
 import { withButtonBusy } from './buttonBusy.js';
 
 const NUM_FMT = '#,##0.00';
@@ -70,6 +69,7 @@ export async function exportFinanceReportsExcel() {
   const endGap = [...gaps].reverse().find((v) => v != null);
   const opening = collectionGapOpening || {};
 
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'CommunityHub';
   wb.created = new Date();

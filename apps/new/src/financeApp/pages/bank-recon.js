@@ -3,6 +3,7 @@
  * Does not pull finances.js on boot — header Add buttons lazy-load modals.
  */
 import fragmentHtml from '../html/bank-recon.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -13,25 +14,19 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({
-            page: 'bank-recon',
-            fragmentHtml,
-            withModals: true,
-            withBankReconModals: true,
-        });
-        if (!ctx) return;
-
-        setStatus('Loading bank reconciliation…');
+                setStatus('Loading bank reconciliation…');
         const { loadAccountsBankRecon } = await import('../../financeNew/load.js');
         await loadAccountsBankRecon();
 
         const { initAccountsPageChrome } = await import('../../financeNew/accountsChrome.js');
         initAccountsPageChrome('bank-recon');
 
+        // Reset modal DOM first — initBankReconciliationUi binds modal elements
+        // directly and must wire fresh nodes on every shell mount.
+        const { refreshBankReconModals } = await import('../mount.js');
+        await refreshBankReconModals();
         const m = await import('../../financeNew/bankReconciliation.js');
         m.initBankReconciliationUi?.();
         m.renderBankReconciliation?.();
@@ -46,4 +41,3 @@ async function main() {
     }
 }
 
-void main();

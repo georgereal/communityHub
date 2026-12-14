@@ -75,6 +75,13 @@ export default defineConfig(({ mode }) => {
                     entryFileNames: 'assets/[name]-[hash].js',
                     chunkFileNames: 'assets/chunk-[hash].js',
                     assetFileNames: 'assets/[name]-[hash][extname]',
+                    // NOTE: do not reintroduce manual codeSplitting groups over
+                    // financeApp/financeNew here. Grouping entry-graph modules
+                    // (shell boot, mounters) forces them into chunks statically
+                    // loaded by unrelated pages — this caused a production
+                    // incident where the finance shell booted on the dashboard
+                    // and reload-looped (see docs/PATTERNS.md §29). Natural
+                    // chunking keeps entry boundaries correct.
                 },
             },
         },

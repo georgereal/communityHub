@@ -99,9 +99,6 @@ Removed locally:
 - `scripts/write-api-shims.mjs`;
 - `scripts/verify-vercel-api.mjs`.
 
-`classic/api` remains only as archived historical code. It is not part of the
-Hetzner runtime tree.
-
 ### Deploy gate
 
 - Added `scripts/verify-hetzner-runtime.mjs`, which recursively scans imports
@@ -111,10 +108,9 @@ Hetzner runtime tree.
   the route table.
 - `scripts/deploy/deploy-hetzner.sh` now runs the runtime verification before
   rsync.
-- The deploy script no longer syncs root `api/` or `classic/api/`.
-- After a successful restart and health check, obsolete remote
-  `/opt/communityhub/api` and `/opt/communityhub/classic/api` artifacts are inert.
-  They can be removed explicitly with `HETZNER_REMOVE_LEGACY_RUNTIME=1`.
+- The deploy script no longer syncs root `api/` or `classic/api/`, and the
+  obsolete remote artifacts have been deleted from the Hetzner host.
+- `classic/api` has been removed from the repo as well; git history is the archive.
 
 ---
 
@@ -129,19 +125,19 @@ The explicit route table intentionally preserves these public routes:
 | `/api/integrations/*` | `apps/new/api/integrations-router.js` |
 | `/api/activity/*` | `apps/new/api/activity-router.js` |
 | `/api/auth-session`, `/api/auth-password`, `/api/auth/*` | `apps/new/api/auth-router.js` |
-| `/api/rbac-mongo`, `/api/dashboard-summary`, `/api/workspace-boot`, `/api/new/workspace-boot`, `/api/identity/*` | `apps/new/api/identity-router.js` |
+| `/api/rbac-mongo`, `/api/dashboard-summary`, `/api/new/workspace-boot`, `/api/identity/*` | `apps/new/api/identity-router.js` |
 | `/api/storage` | `apps/new/api/storage.js` |
 | `/api/passbook-webhook` | `apps/new/api/passbook-webhook.js` |
 | `/api/bill-parse-webhook` | `apps/new/api/bill-parse-webhook.js` |
-| `/api/external-connections` | `apps/new/api/external-connections.js` |
-| `/api/passbook-jobs` | `apps/new/api/passbook-jobs.js` |
-| `/api/passbook-parse` | `apps/new/api/passbook-parse.js` |
-| `/api/external-proxy` | `apps/new/api/external-proxy.js` |
-| `/api/oauth-microsoft` | `packages/server/oauth-microsoft.js` |
-| `/api/oauth-service` | `packages/server/oauth-service.js` |
 
-Legacy exact-path integrations routes are explicit aliases, not hidden rewrite
-state. New UI code should continue to use `/api/integrations/*`.
+Legacy flat `/api/<name>` integrations aliases (`/api/passbook-jobs`,
+`/api/passbook-parse`, `/api/external-connections`, `/api/external-proxy`,
+`/api/oauth-microsoft`, `/api/oauth-service`) were removed after the migration:
+their logic moved into the integrations domain router
+(`/api/integrations/passbook/jobs*`, `/api/integrations/connections`,
+`/api/integrations/proxy`, `/api/integrations/spreadsheet/oauth-microsoft`,
+`/api/integrations/spreadsheet/oauth-service`) and all browser callers now use
+the canonical paths.
 
 ---
 
@@ -217,8 +213,7 @@ failure mode.
 This migration is fully done when:
 
 - the next Hetzner deployment succeeds;
-- obsolete remote `api/` and `classic/api/` artifacts have either been removed
-  with `HETZNER_REMOVE_LEGACY_RUNTIME=1` or explicitly accepted as inert leftovers;
+- obsolete remote `api/` and `classic/api/` artifacts have been removed;
 - passbook AI upload succeeds in production;
 - no production logs show module-resolution or route-discovery errors;
 - the architecture and repository-map docs reflect the server-native runtime.

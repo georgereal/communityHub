@@ -1,5 +1,5 @@
 /**
- * External HTTP calls from browser (via /api/external-proxy) or server (direct fetch).
+ * External HTTP calls from browser (via /api/integrations/proxy) or server (direct fetch).
  * Server-side callers — e.g. Vercel /api/sync — must not use the browser proxy.
  */
 

@@ -4,7 +4,6 @@ import { bindFinanceNewWindow } from './windowBridge.js';
 /**
  * Dues aging report and payment reminders
  */
-import ExcelJS from 'exceljs';
 import { portalState } from '../store.js';
 import { mongoInsert } from './mongoWrite.js';
 import {
@@ -231,6 +230,7 @@ export const renderAgingPage = async () => {
 
 export const exportAgingExcel = async () => {
     const rows = getAgingRows();
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Aging');
     ws.addRow(['Flat / group', 'Period', 'Due date', 'Balance', 'Bucket', 'Days overdue', 'Email', 'Last reminder']);

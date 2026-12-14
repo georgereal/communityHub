@@ -15,13 +15,7 @@ export const HTML_ENTRIES = {
     residents: { src: 'apps/new/pages/residents/index.html', out: 'residents/index.html' },
     parking: { src: 'apps/new/pages/parking/index.html', out: 'parking/index.html' },
     units: { src: 'apps/new/pages/units/index.html', out: 'units/index.html' },
-    financeLedger: { src: 'apps/new/pages/finance/ledger.html', out: 'finance/ledger.html' },
-    financeReports: { src: 'apps/new/pages/finance/reports.html', out: 'finance/reports.html' },
-    financeDocs: { src: 'apps/new/pages/finance/docs.html', out: 'finance/docs.html' },
-    financeExpensePlan: { src: 'apps/new/pages/finance/expense-plan.html', out: 'finance/expense-plan.html' },
-    financeInvoicesRaised: { src: 'apps/new/pages/finance/invoices-raised.html', out: 'finance/invoices-raised.html' },
-    financeBankRecon: { src: 'apps/new/pages/finance/bank-recon.html', out: 'finance/bank-recon.html' },
-    financeBillUploads: { src: 'apps/new/pages/finance/bill-uploads.html', out: 'finance/bill-uploads.html' },
+    finance: { src: 'apps/new/pages/finance/index.html', out: 'finance/index.html' },
 };
 
 export function htmlInputMap() {
@@ -70,8 +64,8 @@ export function rewriteDevHtmlUrl(url) {
 
     const publicPath = stripNewPrefix(pathOnly);
 
-    if (publicPath.startsWith('/finance/') && publicPath.endsWith('.html')) {
-        return `/apps/new/pages${publicPath}${q}`;
+    if (publicPath === '/finance' || publicPath.startsWith('/finance/')) {
+        return `/apps/new/pages/finance/index.html${q}`;
     }
 
     const pathNoSlash = publicPath.replace(/\/$/, '') || '/';

@@ -35,7 +35,6 @@ const EXCLUDED = [
   'build',
   '.next',
   'coverage',
-  '.vercel',
   '.npm-cache',
   'test-results',
   'playwright-report',
@@ -330,7 +329,7 @@ function generateRepoMap() {
   return `# CommunityHub / ApartmentMaintenance — Repository Map
 
 > **Project:** ApartmentMaintenance (CommunityHub) — Vite frontend MPAs plus a long-running Node API server.
-> **Classic (archived):** \`classic/src\`, \`classic/api\`, \`classic/sql\` — historical Postgres/Supabase implementation.
+> **Classic library:** surviving shared modules in \`classic/src\`, imported by \`apps/new\` via the \`@classic\` alias. The classic SPA shell, Postgres API handlers, and SQL migrations were removed; git history is the archive.
 > **New (production):** \`apps/new/src\`, \`apps/new/api\`, \`apps/new/pages\`.
 > **Shared:** \`packages/auth\`, \`packages/server\`, and \`packages/shared\`.
 > **Runtime:** explicit server-native API routing in \`server/apiRouteDefs.js\`; no root serverless \`api/\` tree.

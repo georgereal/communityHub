@@ -5,6 +5,7 @@
  * Cards paint optimistically the moment files are dropped; there is no polling.
  */
 import fragmentHtml from '../html/bill-uploads.html?raw';
+export { fragmentHtml };
 
 function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -814,12 +815,8 @@ function wireDropzone() {
     document.getElementById('fn-bu-refresh-btn')?.addEventListener('click', () => void refreshJobs());
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({ page: 'bill-uploads', fragmentHtml, withModals: true });
-        if (!ctx) return;
-
         wireDropzone();
         wireAttachModal();
         await refreshJobs();
@@ -836,4 +833,3 @@ async function main() {
     }
 }
 
-void main();

@@ -3,7 +3,6 @@ import { fnFinances, fnLedger, ensureFnClassicShape } from './classicState.js';
 /**
  * Cash float store: bank Petty Cash funding accumulates; cash desk expenses draw it down.
  */
-import ExcelJS from 'exceljs';
 import { portalState } from '../store.js';
 import { normalizeCategoryKey, categoryDisplayLabel } from '../expenseCategories.js';
 import { buildCategoryOptions } from '../classifyOptions.js';
@@ -124,6 +123,7 @@ const cellStr = (cell) => {
 };
 
 export async function parseCashExpenseExcel(file) {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await file.arrayBuffer());
   const ws = wb.worksheets[0];
@@ -209,6 +209,7 @@ export async function importCashExpenseRows(rows) {
 }
 
 export async function downloadCashExpenseTemplate() {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Cash expenses');
   ws.addRow(['Date', 'Amount', 'Category', 'Vendor', 'Description', 'Sub-category']);

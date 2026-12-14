@@ -7,7 +7,7 @@ const financeNew = {};
 const installed = new Set();
 
 function isFinanceNewActive() {
-    // Finance MPA (/finance/*.html) always uses Finance-New handlers
+    // Finance shell (/finance/*) always uses Finance-New handlers
     if (document.documentElement.dataset.financeApp === '1') return true;
     const accounts = document.getElementById('view-finance-new-accounts');
     const invoices = document.getElementById('view-finance-new-invoices');

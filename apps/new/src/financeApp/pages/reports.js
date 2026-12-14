@@ -3,6 +3,7 @@
  * Order: HTML shell → auth boot → analytics API → reports UI only.
  */
 import fragmentHtml from '../html/reports.html?raw';
+export { fragmentHtml };
 
 function setStatus(msg) {
     const el = document.querySelector('#app-shell-page .finance-mpa-status, #app-shell-root .finance-mpa-status');
@@ -21,14 +22,9 @@ function esc(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function main() {
+export async function mount(ctx) {
     try {
-        setStatus('Loading…');
-        const { mountFinancePage } = await import('../mount.js');
-        const ctx = await mountFinancePage({ page: 'reports', fragmentHtml });
-        if (!ctx) return;
-
-        const { initAccountsPageChrome } = await import('../../financeNew/accountsChrome.js');
+                const { initAccountsPageChrome } = await import('../../financeNew/accountsChrome.js');
         initAccountsPageChrome('reports');
 
         setStatus('Loading report data…');
@@ -46,4 +42,3 @@ async function main() {
     }
 }
 
-void main();

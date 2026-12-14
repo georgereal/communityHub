@@ -125,10 +125,13 @@ export async function loadAccountsLedger({ force = false } = {}) {
     ensureFnClassicShape();
     // Boot config mapping and the data packs are independent server-side —
     // fire them together; each pack loader also dedupes the boot fetch.
+    // No bank imports pack: ledger rows arrive server-enriched with their
+    // statement join (bank_line) — recon badges, passbook balances, and OCR
+    // row numbers all render from it. Full imports lazy-load only if the
+    // passbook-order column is enabled (same-day reorder peers).
     await Promise.all([
         ensureBootMapped({ force }),
         loadLedgerMapped({ force, offset: 0, limit: 50 }),
-        loadBankMapped({ force }),
     ]);
     return getFinanceNew();
 }

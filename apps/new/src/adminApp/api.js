@@ -240,6 +240,33 @@ export async function saveSubCategory(row) {
     });
 }
 
+/**
+ * Rename a category or sub-category string everywhere (bulk find-and-replace).
+ * Server propagates into ledger entries, vouchers, classification rules,
+ * expense plans, and the sub-categories master list.
+ */
+export async function renameFinanceCategory({ kind, category, newCategory, name, newName }) {
+    assertCan('admin.categories.edit');
+    const { postFinanceMongoMutation } = await import('../financeNew/api.js');
+    const result = await postFinanceMongoMutation('renameFinanceCategoryValue', {
+        kind, category, newCategory, name, newName,
+    });
+    if (result?.config) {
+        const { applyMongoPacksToClassic } = await import('../financeNew/classicState.js');
+        applyMongoPacksToClassic({ config: result.config });
+    }
+    void logActivity({
+        entityType: 'EXPENSE_CATEGORY',
+        entityId: null,
+        action: 'UPDATE',
+        summary: kind === 'category'
+            ? `Renamed category ${category} → ${newCategory}`
+            : `Renamed sub-category ${category}/${name} → ${newCategory}/${newName}`,
+        newData: { kind, category, newCategory, name, newName },
+    });
+    return result;
+}
+
 export async function deleteSubCategory(id) {
     assertCan('admin.categories.edit');
     const { mongoDelete } = await import('../financeNew/mongoWrite.js');

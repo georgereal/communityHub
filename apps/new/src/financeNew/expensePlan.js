@@ -3087,10 +3087,16 @@ const saveRecurring = async () => {
 
 export const initExpensePlanPage = () => {
   const root = document.getElementById('fn-subview-expense-plan');
-  if (!root || wired) {
+  if (!root) {
     renderExpensePlanPage();
     return;
   }
+  // Finance shell: rewire on every visit — fragment DOM is fresh each mount.
+  if (root.dataset.pageWired === '1') {
+    renderExpensePlanPage();
+    return;
+  }
+  root.dataset.pageWired = '1';
   wired = true;
 
   // Let bill↔ledger mutations refresh the open detail modal/timeline
