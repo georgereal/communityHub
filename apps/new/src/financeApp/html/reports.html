@@ -1,6 +1,12 @@
 <div id="fn-subview-reports" style="padding: 0;">
 
   <div class="fn-settings" id="fn-reports-header-tools">
+    <div class="fn-filter-chip fn-filter-chip--period" id="fn-fa-period-chip">
+      <i class="fa-solid fa-calendar-days fn-filter-chip__icon" aria-hidden="true"></i>
+      <label class="fn-filter-chip__label" for="fn-fa-period">Period</label>
+      <select id="fn-fa-period" class="fn-filter-chip__select" title="Report period — financial year (Apr–Mar) or rolling months"></select>
+      <i class="fa-solid fa-chevron-down fn-filter-chip__caret" aria-hidden="true"></i>
+    </div>
     <button type="button" class="fn-action-btn fn-action-btn--icon" id="fn-fa-refresh-btn"
       title="Refresh report data">
       <i class="fa-solid fa-rotate" aria-hidden="true"></i>
@@ -14,17 +20,6 @@
     </button>
     <div class="fn-settings-panel" id="fn-fa-settings-panel" hidden>
       <div class="fn-filter-strip">
-
-        <div class="fn-filter-chip">
-          <i class="fa-solid fa-clock-rotate-left fn-filter-chip__icon" aria-hidden="true"></i>
-          <label class="fn-filter-chip__label" for="fn-fa-month-range">History</label>
-          <select id="fn-fa-month-range" class="fn-filter-chip__select">
-            <option value="6" selected>Last 6 months</option>
-            <option value="12">Last 12 months</option>
-            <option value="18">Last 18 months</option>
-          </select>
-          <i class="fa-solid fa-chevron-down fn-filter-chip__caret" aria-hidden="true"></i>
-        </div>
 
         <div class="fn-filter-chip">
           <i class="fa-solid fa-table-columns fn-filter-chip__icon" aria-hidden="true"></i>

@@ -18,7 +18,7 @@
               <p id="fn-fdoc-meta" class="raised-page-meta"></p>
             </div>
             <div class="raised-page-toolbar__actions">
-              <a class="btn btn-outline btn--small" href="/finance/bill-uploads.html" title="Upload bills for AI extraction">
+              <a class="btn btn-outline btn--small" href="/finance/bill-uploads.html" title="Upload bills for AI extraction" data-cap="accounts.docs_manage">
                 <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI uploads
               </a>
               <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-template-btn" data-cap="accounts.docs_manage">
@@ -122,54 +122,29 @@
               <option value="unpaid">Unpaid only</option>
             </select>
             <div class="fdoc-filters__actions">
-              <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-bulk-link" data-cap="accounts.docs_manage" disabled title="Link selected">
-                <i class="fa-solid fa-link" aria-hidden="true"></i>
-                <span class="fdoc-action-full">Link selected</span>
-                <span class="fdoc-action-short">Link</span>
-              </button>
-              <span class="fa-info-anchor">
-                <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-bulk-link-tip" title="About Link selected">
-                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                  <span class="sr-only">About Link selected</span>
+              <div class="fdoc-bulk-cluster" id="fn-fdoc-bulk-cluster" hidden>
+                <span class="fdoc-bulk-cluster__count" id="fn-fdoc-bulk-count"></span>
+                <button type="button" class="fdoc-bulk-btn" id="fn-fdoc-bulk-link" data-cap="accounts.docs_manage" disabled hidden title="Link ticked bills/receipts to one bank payment or petty-cash bucket">
+                  <i class="fa-solid fa-link" aria-hidden="true"></i>
+                  <span>Link</span>
                 </button>
-                <span class="fa-info-tip" id="fn-fdoc-bulk-link-tip" hidden role="tooltip">Links ticked paid bills to a bank-ledger line — a <strong>petty-cash bucket</strong>, a cheque payment, or another matching transaction.</span>
-              </span>
-              <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-deposit-wallet" data-cap="accounts.docs_manage" title="Deposit wallet to bank">
-                <i class="fa-solid fa-building-columns" aria-hidden="true"></i>
-                <span class="fdoc-action-full">Deposit wallet to bank</span>
-                <span class="fdoc-action-short">Deposit</span>
-              </button>
-              <span class="fa-info-anchor">
-                <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-deposit-wallet-tip" title="About Deposit wallet to bank">
-                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                  <span class="sr-only">About Deposit wallet to bank</span>
+                <button type="button" class="fdoc-bulk-btn" id="fn-fdoc-bulk-merge" data-cap="accounts.docs_manage" disabled title="Merge ticked rows into one record — files combine, details editable">
+                  <i class="fa-solid fa-object-group" aria-hidden="true"></i>
+                  <span>Merge</span>
                 </button>
-                <span class="fa-info-tip" id="fn-fdoc-deposit-wallet-tip" hidden role="tooltip">Record cash moved from the <strong>wallet float into the bank</strong> — tick cash receipts to deposit those, or continue with float only.</span>
-              </span>
-              <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-more-btn" data-cap="accounts.docs_manage" title="More actions">
-                <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
-                <span class="fdoc-action-full">More</span>
-                <span class="fdoc-action-short">More</span>
-              </button>
-              <span class="fa-info-anchor">
-                <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-more-tip" title="About More actions">
-                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                  <span class="sr-only">About More actions</span>
+                <button type="button" class="fdoc-bulk-btn" id="fn-fdoc-deposit-wallet" data-cap="accounts.docs_manage" hidden title="Deposit the ticked cash receipts into the bank — moves money out of the wallet float">
+                  <i class="fa-solid fa-building-columns" aria-hidden="true"></i>
+                  <span>Deposit</span>
                 </button>
-                <span class="fa-info-tip" id="fn-fdoc-more-tip" hidden role="tooltip">Less-used maintenance actions live here — e.g. <strong>Sync categories</strong> copies the ledger category/sub-category onto linked cheque bills (bank entry wins when both are set).</span>
-              </span>
-              <button type="button" class="btn btn-outline btn--small btn--danger" id="fn-fdoc-bulk-delete" data-cap="accounts.delete" disabled title="Delete selected">
-                <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
-                <span class="fdoc-action-full">Delete selected</span>
-                <span class="fdoc-action-short">Delete</span>
-              </button>
-              <span class="fa-info-anchor">
-                <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-bulk-delete-tip" title="About Delete selected">
-                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                  <span class="sr-only">About Delete selected</span>
+                <button type="button" class="fdoc-bulk-btn fdoc-bulk-btn--icon" id="fn-fdoc-more-btn" data-cap="accounts.docs_manage" title="More actions — e.g. sync categories copies ledger category/sub-category onto linked cheque bills">
+                  <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                  <span class="sr-only">More actions</span>
                 </button>
-                <span class="fa-info-tip" id="fn-fdoc-bulk-delete-tip" hidden role="tooltip">Permanently deletes the ticked bills/receipts — cannot be undone.</span>
-              </span>
+                <button type="button" class="fdoc-bulk-btn fdoc-bulk-btn--danger" id="fn-fdoc-bulk-delete" data-cap="accounts.delete" disabled title="Permanently delete the ticked bills/receipts — cannot be undone">
+                  <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                  <span>Delete</span>
+                </button>
+              </div>
             </div>
           </div>
           <div id="fn-fdoc-more-menu" class="fdoc-attach-menu" hidden role="menu">
@@ -258,34 +233,43 @@
             </div>
           </div>
 
-          <div id="fn-fdoc-link-modal" class="fdoc-link-modal" hidden>
-            <div class="fdoc-link-modal__backdrop" id="fn-fdoc-link-backdrop"></div>
-            <div class="fdoc-link-modal__panel" role="dialog" aria-labelledby="fdoc-link-title">
+          <div id="fn-fdoc-merge-modal" class="fdoc-link-modal" hidden>
+            <div class="fdoc-link-modal__backdrop" id="fn-fdoc-merge-backdrop"></div>
+            <div class="fdoc-link-modal__panel" role="dialog" aria-labelledby="fn-fdoc-merge-title">
               <div class="fdoc-link-modal__head">
-                <h3 id="fn-fdoc-link-title" class="fa-panel__title" style="margin:0;">Link to ledger row</h3>
-                <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-link-close">Close</button>
+                <h3 id="fn-fdoc-merge-title" class="fa-panel__title" style="margin:0;">Merge into one record</h3>
+                <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-merge-close">Close</button>
               </div>
-              <p id="fn-fdoc-link-hint" class="fa-panel__hint"></p>
-              <div id="fn-fdoc-link-search-wrap" class="fdoc-link-search-wrap" hidden>
-                <input type="search" id="fn-fdoc-link-search" class="expense-combobox" placeholder="Search cheque #, vendor, narration, amount…" autocomplete="off" />
-                <span class="fa-info-anchor">
-                  <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-link-search-tip" title="Search syntax help">
-                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                    <span class="sr-only">Search syntax help</span>
-                  </button>
-                  <span class="fa-info-tip fa-info-tip--wide fa-info-tip--right" id="fn-fdoc-link-search-tip" hidden role="tooltip"><strong>Search syntax</strong> — same as the ledger search<br />
-                    • <strong>Plain text</strong> — cheque #, vendor, narration, amount: <code>bescom</code><br />
-                    • <strong>Wildcards</strong> — <code>bes*com</code>, <code>ch?que</code><br />
-                    • <strong>Month</strong> — <code>nov</code>, <code>nov 2026</code><br />
-                    • <strong>Exact day</strong> — <code>13-11-2026</code><br />
-                    • <strong>Range</strong> — <code>01-11-2026 to 30-11-2026</code></span>
-                </span>
+              <p class="fa-panel__hint">Pick the row whose details win — adjust anything below. Files from <strong>all</strong> rows are combined onto the merged record; the other rows are removed.</p>
+              <div id="fn-fdoc-merge-rows" class="fdoc-merge-rows"></div>
+              <div class="fdoc-merge-grid">
+                <label class="fdoc-merge-field">
+                  <span>Date</span>
+                  <input type="date" id="fn-fdoc-merge-date" />
+                </label>
+                <label class="fdoc-merge-field">
+                  <span>Amount</span>
+                  <input type="number" id="fn-fdoc-merge-amount" min="0" step="0.01" />
+                </label>
+                <label class="fdoc-merge-field">
+                  <span>Vendor / payee</span>
+                  <input type="text" id="fn-fdoc-merge-vendor" autocomplete="off" />
+                </label>
+                <label class="fdoc-merge-field">
+                  <span>Category</span>
+                  <select id="fn-fdoc-merge-category"></select>
+                </label>
+                <label class="fdoc-merge-field fdoc-merge-field--wide">
+                  <span>Description</span>
+                  <textarea id="fn-fdoc-merge-description" rows="2"></textarea>
+                </label>
               </div>
-              <label id="fn-fdoc-link-wallet-wrap" class="fdoc-link-wallet-wrap" hidden>
-                <input type="checkbox" id="fn-fdoc-link-wallet-float" checked />
-                <span>Use wallet float when bank deposit ≠ selected receipts</span>
-              </label>
-              <div id="fn-fdoc-link-list" class="fdoc-link-list"></div>
+              <p class="fa-panel__hint" id="fn-fdoc-merge-files"></p>
+              <div class="fdoc-link-modal__actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+                <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-merge-cancel">Cancel</button>
+                <button type="button" class="btn btn--small" id="fn-fdoc-merge-confirm">Merge records</button>
+              </div>
             </div>
           </div>
+
         </div>

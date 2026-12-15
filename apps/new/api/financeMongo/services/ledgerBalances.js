@@ -16,13 +16,26 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
  * statement line_date (when matched) then statement line order within a day.
  */
 export async function loadBankLedgerChronological(db, apartmentId) {
+    // Projections matter here: this loader runs on every BANK mutation's inline
+    // recalc, and full documents (statement lines carry raw OCR text, entries carry
+    // narrations/attachments) make each Atlas round trip materially slower. Only
+    // the fields the chronological walk and rewrite need are fetched.
     const [entries, imports] = await Promise.all([
         db.collection('ledger_entries').find({
             ...apt(apartmentId),
             wallet: 'BANK',
             excluded_from_ledger: { $ne: true },
+        }, {
+            projection: { amount: 1, type: 1, date: 1, running_balance_after: 1 },
         }).toArray(),
-        db.collection('bank_imports').find(apt(apartmentId)).toArray(),
+        db.collection('bank_imports').find(apt(apartmentId), {
+            projection: {
+                'lines.transaction_id': 1,
+                'lines.line_date': 1,
+                'lines.line_order': 1,
+                'lines.source_row_index': 1,
+            },
+        }).toArray(),
     ]);
     const lineByTxn = new Map();
     for (const imp of imports) {

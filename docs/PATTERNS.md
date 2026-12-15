@@ -1343,3 +1343,250 @@ of rows), `ledger/summary` (KPI cards). Rules that keep it that way:
 - Endpoint implementations fire independent queries in one `Promise.all`
   batch — sequential round trips are the dominant latency cost when server
   and Atlas are in different regions.
+
+## 33. Office-staff bills capture mode — enter-only, server-enforced
+
+**What.** Users whose finance access is bills-entry without docs-manage
+(`accounts.bills_entry` permission → `accounts` CRUD `create`/`read` only, no
+`update`/`delete`) get a capture-only Bills & receipts experience: upload files,
+create bills/receipts manually, edit or attach **only while a document is still
+unlinked**. Everything managerial — link/unlink, delete, Excel import, AI
+extraction uploads, cash-float operations, bulk actions — is denied.
+
+**Where.**
+
+- `financePermissions.js` — `isStaffBillsOnly()` = can-enter && !can-manage
+  (`canCrud('accounts','create')` && !`canCrud('accounts','update')`). This is
+  the single client-side predicate.
+- `financeApp/shell.js` — `financeUserIsOfficeStaffOnly()` reuses
+  `isStaffBillsOnly` (portalState-backed; the sessionStorage ctx mirror is not
+  reliable at routing time). Every finance route resolves to `docs` for these
+  users and the URL is corrected with `replaceState`.
+- `financeDocuments.js` — rows render edit/attach menu items only when
+  `manage || (staffOnly && status !== 'linked')`; select column hidden in staff
+  mode; linked rows are read-only for office staff once a manager files them.
+- Server (`finance-mongo-mutations.js`) — `saveFinanceDocument` strips link
+  fields for non-managers and rejects edits to linked docs; link/unlink/import
+  mutations require `accounts.docs_manage`; billparse/AI job endpoints require
+  `accounts.edit`. Client gating is UX only — the server is the enforcement
+  boundary.
+
+**Why.** Office staff capture paperwork at the source; managers reconcile.
+Because categories/links are plain strings and ledger linkage is financial
+truth, capture and reconciliation are separate trust levels.
+
+## 34. The `hidden` attribute must win over author CSS — global reset required
+
+**What.** `shell.css` carries `[hidden] { display: none !important; }` and it
+is load-bearing, not cosmetic. Any author rule that sets `display` on a class
+(`.btn`, flex rows, icon buttons) silently beats the UA `[hidden]` stylesheet,
+so elements stay visible even with the attribute present.
+
+**Why it matters.** The entire capability-gating system (`data-cap` /
+`refreshCapabilityGates` in `capUi.js`) hides elements by setting
+`el.hidden = true`. Without the reset, **all capability gates are visually
+inoperative** — buttons render and remain clickable even though the attribute
+is set. Symptom: staff-mode or permission-gated UI "looks" ungated while DOM
+inspection shows `hidden` correctly applied. Before this reset the codebase
+patched case-by-case (`.qc-shell[hidden]`, `.fdoc-attach-menu[hidden]`, …);
+those patches are consistent with the global rule, not a replacement for it.
+
+**When adding CSS:** never rely on the bare attribute beating a class display
+rule; if you write `display` on a component class, the global reset already
+protects `hidden` — do not override it back with equal-or-higher specificity.
+
+## 35. Reports period selection — FY-aware, cache keys must include the range
+
+**What.** Financial reports default to the **current Indian financial year
+(April–March)** — not a rolling 6-month window. The period picker lives in the
+page header (accent-lifted chip, right side), not buried in the settings panel.
+Values: `fy:<startYear>` (e.g. `fy:2026` = Apr 2026–Mar 2027) or `roll:<n>` for
+rolling windows. FY mode includes the year’s future months — that is
+intentional: the report is a full-year frame with year-to-date data.
+
+**Chain.** Client `periodMonths()` → `startMonth`/`endMonth` (YYYY-MM) query
+params → `finance/router.js` **query whitelist** → `bodyPatch` →
+`finance-mongo-reports.js` `buildMonthRangeFromKeys()` (capped at 48 months,
+falls back to rolling count when absent/invalid). Server returns the explicit
+`months` array; every downstream renderer (pivots, charts, Excel export,
+drilldowns) consumes `pack.months`, so they follow the period automatically.
+
+**Two non-obvious failure points** (both bit during implementation):
+
+- `analyticsQueryKey` (`packCache.js`) must include `startMonth`/`endMonth`.
+  It canonicalizes the cache key — any param it drops causes the session pack
+  cache to return the wrong period’s data *silently, without a network call*.
+  Rule: **every new report parameter must be added to the query key**, or the
+  cache will swallow it.
+- `finance/router.js` whitelists query params explicitly — a param not added
+  there never reaches the report body. Same for `fetchFinanceNewReport` in
+  `financeNew/api.js`. Three places must move together: api.js query builder →
+  router whitelist → router bodyPatch.
+
+## 36. Cross-region Atlas round trips dominate mutation latency — batch, project, cache
+
+**Problem.** Mongo Atlas is cross-region from the server; a single small query costs
+~60ms and scanning `bank_imports` (44 docs with raw statement text) costs ~250ms.
+Mutation chains like bank-line posting run 12-15 *sequential* round trips, which
+structurally costs 2-4s regardless of data size. Never reason about mutation
+performance in terms of "small data" — count round trips and payload sizes.
+
+**Conventions** (enforced in `finance-mongo-mutations.js`, `ledgerBalances.js`, `rbacMongo/service.js`):
+
+1. **RBAC resolution is cached for 5s** (`resolveRbacForUser`). Every authenticated
+   request resolved the same user+apartment 2-3× before. Role/permission/policy
+   mutations call `invalidateRbacCache()` — always invalidate when adding new
+   RBAC-writing paths. First resolution ~460ms, cached ~0ms.
+2. **Project every repeated scan.** `loadBankLedgerChronological` fetches only the
+   fields the balance walk needs (entries: amount/type/date/running_balance_after;
+   lines: transaction_id/line_date/line_order/source_row_index). Loader dropped
+   ~500ms → ~150ms. When adding a scan inside a mutation chain, project first.
+3. **Pass found documents forward.** `createTxnFromBankLine` already scans imports
+   to find the line — it forwards the hit (`body._lineHit`) so `matchBankLine` /
+   `updateLine` never re-scan. Don't re-query for what the caller already loaded.
+4. **Positional array updates for bank lines.** `updateLine` uses
+   `arrayFilters` (`lines.$[elem].<field>`) instead of rewriting the entire lines
+   array — a full import document can carry hundreds of lines of OCR text.
+5. **No intermediate config writes.** The inline dirty-mark + recalc flow computes
+   the dirty window in memory and passes it (`dirtyFromOverride`/`configOverride`)
+   into the recalc, which persists the final `ledgerBalance` once. The dirty marker
+   is only written when the recalc itself fails (recovery flag for the next boot).
+
+**Measured (apartment with 885 ledger rows / 44 imports, warm):**
+`saveTransaction` + inline recalc ~370-480ms (was ~1100ms+); `matchBankLine`
+with forwarded hit ~2 small writes; full recalc 352ms.
+
+Files: `apps/new/api/finance-mongo-mutations.js`, `apps/new/api/financeMongo/services/ledgerBalances.js`,
+`apps/new/api/rbacMongo/service.js`.
+
+## 37. Auth identity precedence — mongo session vs firebase session must never coexist
+
+Two auth systems (email/password mongo sessions in `ch_mongo_session`, Firebase
+social/passwordless) can both hold valid sessions in the same browser. Whichever
+wins `primeAuthSessionFromUrl` silently decides the identity — including stale
+tokens from a previous login as a different user, which then post *their* cookie
+to the server (RBAC correctly evaluates the wrong user → confusing 403s).
+
+**Conventions** (`packages/auth/authClient.js`):
+
+1. Login flows are mutually exclusive: mongo password login signs out Firebase;
+   Firebase redirect completion clears the mongo session.
+2. On restore, if both exist the newer one wins (mongo-session timestamp vs
+   firebase sign-in time) — the loser is cleared/signed out. Never let both survive.
+3. The workspace boot cache (`sessionStorage`) survives reloads within a tab, so
+   `hydrateWorkspaceSession` validates the cached `userId` against
+   `getAuthAppUserId()` before trusting it — a sign-out/sign-in switch in one tab
+   must not hydrate the previous user's capabilities.
+
+Files: `packages/auth/authClient.js`, `apps/new/src/appShell/workspaceBoot.js`,
+`apps/new/src/authClient.js` (re-export shim).
+
+## 38. Merging duplicate bills/receipts — attachments coalesce, rows never lose files
+
+Office capture often produces duplicates (same bill uploaded twice). The docs table
+bulk bar has a **Merge** action (enabled at 2+ ticked rows, cap `accounts.docs_manage`,
+server requires `accounts.edit`).
+
+**Rules** (`mergeFinanceDocuments` in `finance-mongo-mutations.js`):
+
+1. The user picks a **survivor** row in the merge dialog; its text fields prefill the
+   editable inputs (date, amount, vendor, category, description) and the submitted
+   overrides win. Other rows are deleted.
+2. **Attachments coalesce** onto the survivor, deduped by object key — files are never
+   deleted in a merge (unlike `saveFinanceDocument` removeAttachments flow, which does
+   delete unreferenced R2 objects).
+3. Same-kind only — bills and receipts cannot merge. At most **one** ledger link across
+   all rows: if two rows link to different ledger entries the merge is refused (client
+   and server both validate) — unlink first.
+4. Expense-plan refs on absorbed rows **retarget to the survivor** when it has no plan
+   ref of its own; otherwise they clear (same semantics as delete).
+5. Ledger `voucherIds` back-references: merged ids pulled, survivor added.
+6. The survivor records `merged_document_ids` for audit.
+
+Files: `apps/new/api/finance-mongo-mutations.js`, `apps/new/src/financeNew/financeDocuments.js`,
+`apps/new/src/financeApp/html/docs.html` (modal + bulk button).
+
+> **Trap — a new finance mutation requires FOUR registrations, all easy to miss:**
+> 1. `case` in `runFinanceMongoMutation` (`apps/new/api/finance-mongo-mutations.js`)
+> 2. REST path mapping in `resolveRoute` (`apps/new/api/finance/router.js`) — exported
+>    pure function; verify with a one-line node probe before deploying
+> 3. Action→URL entry in `routes` (`apps/new/src/financeNew/api.js`) — its absence throws
+>    `Unknown Finance-New mutation` client-side before any network call
+> 4. `MUTATION_PACKS` cache-invalidation entry (`apps/new/src/financeNew/mongoMutations.js`)
+>
+> Same whitelist family as §35. When adding a mutation, copy an existing sibling end to
+> end — grep its action name across the repo and touch every hit.
+
+## 39. Petty-cash pool is symmetric — deposits are petty-flagged bank credits
+
+The kitty is a single fungible cash pool. Cash is never tracked by provenance in the
+math; directional ledger rows do all the work:
+
+```
+kitty = opening + Σ(bank debits flagged/cat Petty Cash)   ← withdrawals fund it
+      + cash receipts + Petty Inflow top-ups              ← cash in
+      − cash expenses                                     ← cash out
+      − Σ(bank credits flagged/cat Petty Cash)            ← deposits back to bank
+```
+
+**Rules:**
+
+1. **A bank credit reduces the kitty simply by being petty-flagged** (`is_cash_float`)
+   or cat `Petty Cash` — full amount, no linking, no modal. The wallet-icon button on
+   any ledger row toggles the mark; `markLedgerAsCashFloat` sets cat `Petty Cash`
+   unless `set_petty_cash_cat: false`.
+2. **Receipt linkage is provenance-only.** Cash receipts count into the pool gross from
+   entry; they are never subtracted when linked. Subtracting them *and* counting the
+   deposit row would double-count the outflow.
+3. The legacy deposit modal (link receipts + `cash_desk_deposit`) still works: it now
+   also flags the credit row automatically, and rows counted as petty deposits are
+   excluded from the legacy `deskDeposits` subtraction — never both.
+4. Direction guards matter everywhere: funding filters (`type OUT`) and deposit filters
+   (`type IN`) must both be explicit — the aggregates query loads both directions.
+5. Server `voucherAggregates` returns parallel `fundingEntries` + `depositEntries`
+   arrays so off-page rows (beyond the 50-row ledger page) still count in the pool.
+
+Files: `apps/new/src/financeNew/cashFloatPredicates.js` (`isBankPettyDeposit`),
+`cashFloat.js` (`computeCashFloatStore.deposits`), `financeDocuments.js`
+(`computeBillsCashFloatSummary`), `api/finance-mongo.js` (aggregates).
+
+## 40. Amount/tax mini-table — anchored recompute, never invent tax
+
+The taxable/tax%/tax₹/total table (`taxAmountTable.js` — bill modal, expense plan) is
+**not** a symmetric fill-any-two solver: that model invents tax from rounding noise or
+stale prefill (total 40000 + stale base 39996 → phantom ₹4 tax).
+
+**Anchored model:**
+
+1. Between base and total, **whichever the user touched last is the anchor**; the other
+   derives. Default anchor is total — people type the invoice total.
+2. Between tax% and tax₹, whichever touched last is the tax source; the other derives.
+3. **Tax is never auto-created** — untouched tax inputs mean 0%.
+4. Programmatic writes don't fire input events (no compute cycles); anchor state is
+   keyed by the total element in a WeakMap because `fill`/`reset` receive fresh object
+   literals at call sites — element identity is the only reliable join.
+5. `fill` re-anchors to the saved record (total anchored, non-zero tax counts as
+   user-intended); `reset` clears anchors.
+
+Files: `apps/new/src/financeNew/taxAmountTable.js`.
+
+## 41. Bill↔ledger linking is many-to-one; mirror correction is 1:1-only
+
+**Rule.** A bank ledger row can host any number of bills/receipts (`voucherIds` is
+an array, server links with `$addToSet`/`$each`). Petty-cash buckets are the same
+mechanism. Nothing in the data model is 1:1.
+
+**Mirror correction.** `linkFinanceDocuments` copies the ledger amount onto a bill
+**only** when (a) exactly one document is linked in the call, (b) the txn is OUT and
+not a funding txn, and (c) the txn's `voucherIds` is currently empty — i.e. a genuine
+1:1 the user is correcting. Linking a second bill never rewrites amounts; a multi-id
+link never mirrors. Do not widen this.
+
+**UI paths.** (1) Docs table bulk cluster — tick unlinked rows → Link (contextual).
+(2) Ledger row bill button → "Link existing" attach picker is a **multi-select**:
+rows toggle, the sticky footer compares the ticked docs' total against the payment
+amount (matches / short / over chip), and one Link click posts all ids in a single
+mutation. Selections survive searches because the candidate pool is cumulative.
+Files: `apps/new/api/finance-mongo-mutations.js` (`linkFinanceDocuments`),
+`apps/new/src/financeNew/financeDocuments.js` (`openAttachDocsToLedgerModal`,
+`syncAttachBar`, `renderAttachDocCandidateRows`).

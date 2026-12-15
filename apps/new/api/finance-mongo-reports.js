@@ -35,6 +35,38 @@ function buildMonthRange(count, endDate = new Date()) {
     return months;
 }
 
+const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
+
+function monthKeyParts(key) {
+    if (!MONTH_KEY_RE.test(String(key || ''))) return null;
+    const [y, m] = String(key).split('-').map(Number);
+    if (m < 1 || m > 12) return null;
+    return { y, m: m - 1 };
+}
+
+/** Explicit inclusive month range from YYYY-MM keys (FY reporting). */
+function buildMonthRangeFromKeys(startKey, endKey) {
+    const start = monthKeyParts(startKey);
+    const end = monthKeyParts(endKey);
+    if (!start || !end) return null;
+    const months = [];
+    let y = start.y;
+    let m = start.m;
+    let guard = 0;
+    while ((y < end.y || (y === end.y && m <= end.m)) && guard < 48) {
+        months.push({
+            y,
+            m,
+            label: monthLabel(y, m),
+            key: `${y}-${String(m + 1).padStart(2, '0')}`,
+        });
+        m += 1;
+        if (m > 11) { m = 0; y += 1; }
+        guard += 1;
+    }
+    return months.length ? months : null;
+}
+
 /** Stable YYYY-MM from date strings / Date — avoid server TZ shifting months. */
 function txnMonthKey(dateVal) {
     if (dateVal == null || dateVal === '') return null;
@@ -763,7 +795,10 @@ async function bookBalance(db, apartmentId) {
  * stays inside the 10s function cap.
  */
 async function analytics(db, apartmentId, body = {}) {
-    const months = buildMonthRange(body.months || body.monthCount || 6);
+    // Explicit start/end month keys (e.g. financial year Apr–Mar) win over the
+    // rolling-count window; both are capped server-side.
+    const months = buildMonthRangeFromKeys(body.startMonth, body.endMonth)
+        || buildMonthRange(body.months || body.monthCount || 6);
     const sheetOnly = parseSheetOnly(body);
     let cashMode = body.cashExpenseReporting || body.cash_mode || 'petty_bank';
     if (cashMode !== 'cash_detail') cashMode = 'petty_bank';

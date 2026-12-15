@@ -1,3 +1,11 @@
+
+/* The `hidden` attribute must always win over author display rules (buttons,
+   flex rows, etc.) — capability gates and staff-mode UI depend on it. Without
+   this, `.btn { display: inline-flex }` silently un-hides gated actions. */
+[hidden] {
+  display: none !important;
+}
+
 /* Multi-page app shell — layout tweaks on top of style.css */
 
 /* body is flex + overflow:hidden (100vh). Root must fill and pass height to .layout

@@ -5,6 +5,7 @@
  * fetched on login (cold cache) or society switch, not on every page load.
  */
 import { portalState } from '../store.js';
+import { getAuthAppUserId } from '../authClient.js';
 import { setActiveApartmentIdForApi } from '../dbClient.js';
 import { readMpaCtx, writeMpaCtx, clearMpaCtx } from './mpaSession.js';
 
@@ -159,8 +160,15 @@ export async function hydrateWorkspaceSession({ apartmentHint = null, force = fa
     if (!force) {
         const cached = readCachedWorkspaceBoot();
         if (cached && cacheMatchesHint(cached, hint)) {
-            boot = cached.boot;
-            fromCache = true;
+            // Identity guard: sessionStorage survives reloads in the same tab, so
+            // a sign-out/sign-in switch within one tab could otherwise hydrate
+            // the previous user's capabilities. Null means "identity unknown" —
+            // the cache is kept rather than wrongly discarded.
+            const authUserId = getAuthAppUserId();
+            if (!authUserId || !cached.userId || String(cached.userId) === String(authUserId)) {
+                boot = cached.boot;
+                fromCache = true;
+            }
         }
     }
 

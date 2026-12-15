@@ -76,6 +76,7 @@ export async function loadRolePermissionKeys(roleKey) {
 }
 
 export async function upsertRolePermissions(roleKey, permissionKeys) {
+    invalidateRbacCache();
     const { rolePerms } = await collections();
     await rolePerms.updateOne(
         { role_key: roleKey },
@@ -365,6 +366,7 @@ export async function userHasMongoSocietyAccess(userId, apartmentId) {
 }
 
 export async function replaceApartmentAssignment({ userId, apartmentId, roleKey }) {
+    invalidateRbacCache(userId, apartmentId);
     const { assignments } = await collections();
     await assignments.deleteMany({
         user_id: userId,
@@ -388,6 +390,7 @@ export async function loadSocietyPolicy(apartmentId) {
 }
 
 export async function saveSocietyPolicy(apartmentId, { pages = {}, modules = {}, crud = {} }) {
+    invalidateRbacCache(null, apartmentId);
     const { policies } = await collections();
     const existing = (await policies.findOne({ apartment_id: apartmentId })) || {};
     const mergeRoleMaps = (prev = {}, next = {}) => {
@@ -416,7 +419,44 @@ export async function saveSocietyPolicy(apartmentId, { pages = {}, modules = {},
  * Resolve effective RBAC for a user in an apartment from Mongo.
  * Returns null if Mongo RBAC has not been populated.
  */
+// Short-TTL dedupe for RBAC resolution — every authenticated API request resolves
+// the same user+apartment 2-3 times (membership check, permission check, CRUD
+// checks), each costing multiple Atlas round trips. RBAC changes propagate to
+// the cache within TTL seconds — acceptable for permission edits, and role
+// management screens act on the same data they write.
+const RBAC_CACHE_TTL_MS = 5_000;
+const rbacCache = new Map();
+
+export function invalidateRbacCache(userId = null, apartmentId = null) {
+    if (!userId) {
+        rbacCache.clear();
+        return;
+    }
+    for (const key of rbacCache.keys()) {
+        if (key.startsWith(`${userId}:`) && (!apartmentId || key.endsWith(`:${apartmentId}`))) {
+            rbacCache.delete(key);
+        }
+    }
+}
+
 export async function resolveRbacForUser(userId, apartmentId) {
+    if (!userId) return null;
+    const cacheKey = `${userId}:${apartmentId || ''}`;
+    const hit = rbacCache.get(cacheKey);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    const value = await resolveRbacForUserUncached(userId, apartmentId);
+    rbacCache.set(cacheKey, { value, expires: Date.now() + RBAC_CACHE_TTL_MS });
+    if (rbacCache.size > 500) {
+        // Evict expired entries lazily — bound memory on long-lived processes.
+        const now = Date.now();
+        for (const [k, v] of rbacCache) {
+            if (v.expires <= now) rbacCache.delete(k);
+        }
+    }
+    return value;
+}
+
+async function resolveRbacForUserUncached(userId, apartmentId) {
     if (!userId) return null;
     const ready = await mongoRbacReady();
     if (!ready) return null;

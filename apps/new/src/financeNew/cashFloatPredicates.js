@@ -10,6 +10,14 @@ export const isBankPettyFunding = (t) =>
     (t?.type === 'OUT' || t?.kind === 'OUT')
     && normalizeCategoryKey(t.cat) === 'Petty Cash';
 
+/** Bank IN that returns cash to the bank — symmetric with isBankPettyFunding.
+ *  A deposit reduces the kitty simply by being a Petty Cash credit; no linking needed. */
+export const isBankPettyDeposit = (t) =>
+    (t?.type === 'IN' || t?.kind === 'IN')
+    && txnWallet(t) === 'BANK'
+    && normalizeCategoryKey(t.cat) === 'Petty Cash'
+    && !t?.exclude_from_cash_float;
+
 /** Cash-desk spend that draws down the float (real expense categories). */
 export const isCashDeskSpend = (t) =>
     t?.type === 'OUT'

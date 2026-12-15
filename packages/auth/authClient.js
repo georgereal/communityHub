@@ -197,66 +197,118 @@ function providerForId(providerId) {
     return null;
 }
 
-/** Exchange OAuth redirect / restore stored session before the rest of the app boots. */
+/**
+ * When both auth systems have a stored session, the more recent explicit
+ * sign-in wins. Firebase exposes `metadata.lastSignInTime`; Mongo sessions
+ * carry `storedAt`. The loser is cleared/signed out so identity cannot
+ * silently diverge from what the server evaluates.
+ */
+function mongoSessionIsNewerThanFirebase(mongoStoredAt, fbUser) {
+    if (!fbUser) return true;
+    const fbMs = Date.parse(fbUser.metadata?.lastSignInTime || '') || 0;
+    // No trustworthy firebase sign-in time → treat the explicit mongo login as newer.
+    if (!fbMs) return true;
+    return Number(mongoStoredAt || 0) >= fbMs;
+}
+
+function readMongoSessionStoredAt() {
+    try {
+        const raw = localStorage.getItem(MONGO_SESSION_KEY);
+        if (!raw) return 0;
+        return JSON.parse(raw)?.storedAt || 0;
+    } catch {
+        return 0;
+    }
+}
+
+function waitForFirebaseRestore() {
+    return new Promise((resolve) => {
+        if (!firebaseAuth) {
+            resolve(null);
+            return;
+        }
+        let settled = false;
+        const unsub = onAuthStateChanged(firebaseAuth, (user) => {
+            if (settled) return;
+            settled = true;
+            unsub();
+            resolve(user || null);
+        });
+        setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            unsub();
+            resolve(firebaseAuth.currentUser || null);
+        }, 2500);
+    });
+}
+
+/**
+ * Exchange OAuth redirect / restore stored session before the rest of the app boots.
+ *
+ * Order of reconciliation:
+ *  1. A fresh social redirect result is the newest possible sign-in — wins, clears mongo.
+ *  2. Otherwise wait for the Firebase persistence restore, then compare with any
+ *     Mongo password session by recency; the loser is removed so the two systems
+ *     cannot stay co-signed-in with divergent identities.
+ */
 export async function primeAuthSessionFromUrl() {
+    if (firebaseAuth) {
+        try {
+            const redirect = await getRedirectResult(firebaseAuth);
+            if (redirect?.user) {
+                clearMongoSession();
+                logAuth('redirect-result-ok', { email: redirect.user.email || null });
+                const session = await buildSession(redirect.user);
+                await syncAppUserFromSessionApi(session.access_token);
+                const refreshed = await buildSession(redirect.user, { forceRefresh: true });
+                emitAuthEvent('SIGNED_IN', refreshed);
+                return { session: refreshed, error: null };
+            }
+        } catch (err) {
+            logAuth('redirect-result-failed', { message: err?.message || 'unknown' });
+            return { session: null, error: { message: err?.message || 'Social sign-in could not be completed.' } };
+        }
+    }
+
+    const fbUser = await waitForFirebaseRestore();
     const mongo = readMongoSession();
-    if (mongo) {
+
+    if (mongo && fbUser && !mongoSessionIsNewerThanFirebase(readMongoSessionStoredAt(), fbUser)) {
+        logAuth('mongo-session-stale-cleared', {
+            mongoEmail: mongo.user.email || null,
+            firebaseEmail: fbUser.email || null,
+        });
+        clearMongoSession();
+    } else if (mongo) {
         cachedAppUser = { id: mongo.user.id, email: mongo.user.email || '' };
         logAuth('mongo-session', { email: mongo.user.email || null });
+        // Mirror of passwordAuth: the two systems must never stay co-signed-in.
+        if (fbUser) {
+            try { await firebaseSignOut(firebaseAuth); } catch { /* ignore */ }
+        }
         return { session: mongo, error: null };
     }
 
-    if (!firebaseAuth) return { session: null, error: null };
-
-    try {
-        const redirect = await getRedirectResult(firebaseAuth);
-        if (redirect?.user) {
-            logAuth('redirect-result-ok', { email: redirect.user.email || null });
-            const session = await buildSession(redirect.user);
-            await syncAppUserFromSessionApi(session.access_token);
-            const refreshed = await buildSession(redirect.user, { forceRefresh: true });
-            emitAuthEvent('SIGNED_IN', refreshed);
-            return { session: refreshed, error: null };
-        }
-    } catch (err) {
-        logAuth('redirect-result-failed', { message: err?.message || 'unknown' });
-        return { session: null, error: { message: err?.message || 'Social sign-in could not be completed.' } };
-    }
-
-    const fbUser = firebaseAuth.currentUser;
     if (fbUser) {
         const session = await buildSession(fbUser);
         logAuth('stored-session', { email: session?.user?.email || null });
         return { session, error: null };
     }
 
-    // Wait briefly for persistence restore
-    const session = await new Promise((resolve) => {
-        let settled = false;
-        const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
-            if (settled) return;
-            settled = true;
-            unsub();
-            if (!user) {
-                resolve(null);
-                return;
-            }
-            resolve(await buildSession(user));
-        });
-        setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            unsub();
-            resolve(null);
-        }, 2500);
-    });
+    logAuth('no-session', { href: window.location.href });
+    return { session: null, error: null };
+}
 
-    if (session) {
-        logAuth('stored-session', { email: session.user?.email || null });
-    } else {
-        logAuth('no-session', { href: window.location.href });
-    }
-    return { session, error: null };
+/**
+ * The app-directory user id of the currently authenticated identity, when known.
+ * Null when no session exists or the firebase→directory mapping has not resolved
+ * yet — callers must treat null as "unknown", not "no user".
+ */
+export function getAuthAppUserId() {
+    if (cachedAppUser?.id) return cachedAppUser.id;
+    const mongo = readMongoSession();
+    return mongo?.user?.id || null;
 }
 
 export function ensureAuthInitialized() {

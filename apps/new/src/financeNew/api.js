@@ -292,6 +292,7 @@ export async function postFinanceMongoMutation(action, payload = {}) {
         deleteVoucher: () => financeNewFetch(`/api/finance/vouchers/${p.document_id || p.id}`, { method: 'DELETE', body: p }),
         importFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/import', { method: 'POST', body: p }),
         linkFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/link', { method: 'POST', body: p }),
+        mergeFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/merge', { method: 'POST', body: p }),
         unlinkFinanceDocuments: () => financeNewFetch('/api/finance/vouchers/unlink', { method: 'POST', body: p }),
         syncFinanceDocumentCategories: () => financeNewFetch('/api/finance/vouchers/sync-categories', { method: 'POST', body: p }),
         renameFinanceCategoryValue: () => financeNewFetch('/api/finance/categories/rename', { method: 'POST', body: p }),
@@ -381,6 +382,8 @@ export async function fetchFinanceNewReport(report, payload = {}) {
             sheetOnly: payload.sheetOnly == null ? undefined : (payload.sheetOnly ? '1' : '0'),
             cashExpenseReporting: payload.cashExpenseReporting,
             pivotDimension: payload.pivotDimension,
+            startMonth: payload.startMonth,
+            endMonth: payload.endMonth,
         },
     }));
     s.reportAnalytics = json;

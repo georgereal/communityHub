@@ -11,6 +11,7 @@ import { applySavedTransactionLocally } from './ledgerTxnLocal.js';
 import { withButtonBusy } from '../buttonBusy.js';
 import {
     getCashExpenseReportingMode,
+    isBankPettyDeposit,
     isBankPettyFunding,
     isCashDeskSpend,
     isCashDeskTopUp,
@@ -20,6 +21,7 @@ import { getFinanceNew } from './state.js';
 
 export {
     getCashExpenseReportingMode,
+    isBankPettyDeposit,
     isBankPettyFunding,
     isCashDeskSpend,
     isCashDeskTopUp,
@@ -46,13 +48,21 @@ export const computeCashFloatStore = (txns = fnFinances()?.txns || []) => {
   const supplement = apiFundingEntries.filter((t) => !existingIds.has(String(t?.id || '')));
   const allTxns = supplement.length ? [...txns, ...supplement] : txns;
 
+  // Server supplement covers pagination gaps for both directions: funding (OUT)
+  // and deposits (IN) — a deposit outside the loaded page must still reduce the pool.
+  const apiDepositEntries = getFinanceNew()?.voucherAggregates?.depositEntries || [];
+  const depositSupplement = apiDepositEntries.filter((t) => !existingIds.has(String(t?.id || '')));
+  const allForDeposits = depositSupplement.length ? [...allTxns, ...depositSupplement] : allTxns;
+
   const funding = allTxns.filter(isBankPettyFunding);
   const spends = allTxns.filter(isCashDeskSpend);
   const topUps = allTxns.filter(isCashDeskTopUp);
+  const deposits = allForDeposits.filter((t) => isBankPettyDeposit(t) || (t.type === 'IN' && t.is_cash_float && !t.exclude_from_cash_float && txnWallet(t) === 'BANK'));
 
   const funded = round2(funding.reduce((s, t) => s + amountOf(t), 0));
   const spent = round2(spends.reduce((s, t) => s + amountOf(t), 0));
   const topUpTotal = round2(topUps.reduce((s, t) => s + amountOf(t), 0));
+  const depositsTotal = round2(deposits.reduce((s, t) => s + amountOf(t), 0));
   const remaining = round2(funded - spent);
 
   const walletCash = round2(allTxns.reduce((s, t) => {
@@ -69,6 +79,8 @@ export const computeCashFloatStore = (txns = fnFinances()?.txns || []) => {
     funding: [...funding].sort(byDateDesc),
     spends: [...spends].sort(byDateDesc),
     topUps: [...topUps].sort(byDateDesc),
+    deposits: [...deposits].sort(byDateDesc),
+    depositsTotal,
     funded,
     spent,
     topUpTotal,

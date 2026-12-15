@@ -7,6 +7,7 @@ import {
     requireAnyApartmentPermission,
     requireApartmentPermission,
     requireApartmentCrud,
+    userHasPermission,
 } from '../../../packages/server/serverAuth.js';
 import { readJsonBody } from '../../../packages/server/httpRequest.js';
 import { getMongoDb } from '../../../packages/server/mongoClient.js';
@@ -321,16 +322,24 @@ async function markLedgerBalanceDirty(db, apartmentId, fromDate = null, { recalc
         lastRecalcAt: prev.lastRecalcAt || null,
         updated_at: nowIso(),
     };
-    await saveConfig(db, apartmentId, { ledgerBalance: next });
-    if (!recalc) return next;
+    if (!recalc) {
+        await saveConfig(db, apartmentId, { ledgerBalance: next });
+        return next;
+    }
     // Balances are maintained inline: the recalc is incremental (seeds from the
     // last trusted row before dirtyFromDate), so a mutation only rewrites the
-    // rows after its change point. The dirty flag survives only when recalc
-    // cannot run at all (e.g. opening balance not set yet).
+    // rows after its change point. The dirty window is passed in memory — no
+    // intermediate config write — and the final ledgerBalance state is persisted
+    // once by the recalc itself. Only when recalc cannot run at all (e.g.
+    // opening balance not set) is the dirty marker written as a recovery flag.
     try {
-        const result = await recalculateLedgerBalances(db, apartmentId, {});
+        const result = await recalculateLedgerBalances(db, apartmentId, {
+            dirtyFromOverride: next.dirtyFromDate,
+            configOverride: cfg,
+        });
         return result.ledgerBalance || next;
     } catch {
+        await saveConfig(db, apartmentId, { ledgerBalance: next });
         return next;
     }
 }
@@ -340,17 +349,20 @@ async function markLedgerBalanceDirty(db, apartmentId, fromDate = null, { recalc
  * Incremental: seed from last trusted balance before dirtyFromDate, then rewrite forward.
  */
 async function recalculateLedgerBalances(db, apartmentId, body = {}) {
-    const cfg = await ensureConfig(db, apartmentId);
+    const cfg = body.configOverride || await ensureConfig(db, apartmentId);
     const openingAmt = cfg.bankAccount?.opening_balance;
     const openingDate = dayKey(cfg.bankAccount?.opening_balance_date);
     if (openingAmt == null || Number.isNaN(parseFloat(openingAmt))) {
         throw Object.assign(new Error('Set bank opening balance before recalculating ledger balances.'), { status: 400 });
     }
 
-    const full = body.full === true || !cfg.ledgerBalance?.dirtyFromDate;
+    const dirtySource = body.dirtyFromOverride !== undefined
+        ? body.dirtyFromOverride
+        : cfg.ledgerBalance?.dirtyFromDate;
+    const full = body.full === true || !dirtySource;
     const dirtyFrom = full
         ? (openingDate || null)
-        : minDay(cfg.ledgerBalance?.dirtyFromDate, openingDate);
+        : minDay(dirtySource, openingDate);
 
     const { entries, sortDay } = await loadBankLedgerChronological(db, apartmentId);
     let running = parseFloat(openingAmt);
@@ -510,17 +522,21 @@ async function findLine(db, apartmentId, lineId) {
     return null;
 }
 
-async function updateLine(db, apartmentId, lineId, patch) {
-    const hit = await findLine(db, apartmentId, lineId);
+async function updateLine(db, apartmentId, lineId, patch, { hit: presetHit = null } = {}) {
+    const hit = presetHit || await findLine(db, apartmentId, lineId);
     if (!hit) throw Object.assign(new Error('Bank line not found.'), { status: 404 });
-    const lines = (hit.imp.lines || []).map((l) => (
-        String(l.id || l._id) === String(lineId) ? { ...l, ...patch } : l
-    ));
+    // Positional arrayFilters update — rewrites one array element instead of the
+    // entire (potentially hundreds-of-lines) import document.
+    const setOps = { _remodeledAt: new Date() };
+    for (const [k, v] of Object.entries(patch)) {
+        setOps[`lines.$[elem].${k}`] = v;
+    }
     await db.collection('bank_imports').updateOne(
         { _id: hit.imp._id },
-        { $set: { lines, lineCount: lines.length, _remodeledAt: new Date() } },
+        { $set: setOps },
+        { arrayFilters: [{ $or: [{ 'elem.id': String(lineId) }, { 'elem._id': String(lineId) }] }] },
     );
-    return lines.find((l) => String(l.id || l._id) === String(lineId));
+    return { ...hit.line, ...patch };
 }
 
 async function saveTransaction(db, apartmentId, body) {
@@ -727,7 +743,22 @@ async function saveFinanceDocument(db, apartmentId, userId, body) {
     if (!raw.doc_date && !raw.date) throw Object.assign(new Error('Date is required.'), { status: 400 });
     const existing = await db.collection('vouchers').findOne({ _id: String(id), ...apt(apartmentId) });
     const prevTxn = existing?.transaction_id || existing?.ledgerEntryId || null;
-    const transactionId = raw.transaction_id || raw.ledgerEntryId || null;
+
+    // Office staff (accounts.bills_entry without accounts.edit) capture documents;
+    // reconciliation belongs to the manager. They cannot set or change ledger links,
+    // and cannot edit a document once it is linked.
+    const canManage = await userHasPermission(null, userId, apartmentId, 'accounts.edit', { mongoOnly: true });
+    if (!canManage) {
+        if (existing && prevTxn) {
+            throw Object.assign(new Error('This document is linked to the ledger — only an accounts manager can edit it.'), { status: 403 });
+        }
+        if (raw.transaction_id || raw.ledgerEntryId) {
+            throw Object.assign(new Error('Linking documents to the ledger requires an accounts manager.'), { status: 403 });
+        }
+    }
+    const transactionId = canManage
+        ? (raw.transaction_id || raw.ledgerEntryId || null)
+        : prevTxn;
     const kept = normalizeKeptAttachments(
         body.keepAttachments || body.keepAttachmentPaths || raw.attachment_urls || existing?.attachment_urls || [],
     );
@@ -828,6 +859,137 @@ async function deleteFinanceDocument(db, apartmentId, body) {
     return { ok: true, config };
 }
 
+/**
+ * Merge duplicate bill/receipt rows into one survivor. Attachments coalesce
+ * (files are never deleted — they move to the survivor), text fields come from
+ * the survivor plus caller overrides, and a single ledger link (if any row is
+ * linked) transfers to the survivor. Merged rows are deleted.
+ */
+async function mergeFinanceDocuments(db, apartmentId, userId, body) {
+    const survivorId = String(body.survivor_id || '');
+    const mergeIds = (body.merge_ids || []).map(String).filter((x) => x && x !== survivorId);
+    if (!survivorId || !mergeIds.length) {
+        throw Object.assign(new Error('survivor_id and merge_ids required.'), { status: 400 });
+    }
+    const allIds = [survivorId, ...mergeIds];
+    const docs = await db.collection('vouchers')
+        .find({ _id: { $in: allIds }, ...apt(apartmentId) })
+        .toArray();
+    if (docs.length !== allIds.length) {
+        throw Object.assign(new Error('One or more documents were not found.'), { status: 404 });
+    }
+    const survivor = docs.find((d) => String(d._id) === survivorId);
+    const merged = docs.filter((d) => String(d._id) !== survivorId);
+
+    if (merged.some((d) => (d.kind === 'IN' ? 'IN' : 'OUT') !== (survivor.kind === 'IN' ? 'IN' : 'OUT'))) {
+        throw Object.assign(new Error('Bills and receipts cannot be merged together.'), { status: 400 });
+    }
+
+    const links = [...new Set(docs.map((d) => d.transaction_id || d.ledgerEntryId).filter(Boolean).map(String))];
+    if (links.length > 1) {
+        throw Object.assign(
+            new Error('These rows are linked to different ledger entries — unlink them first, then merge.'),
+            { status: 400 },
+        );
+    }
+    const txnId = links[0] || null;
+
+    // Coalesce attachments — dedupe by object key / url, survivor's first.
+    const seen = new Set();
+    const attachments = [];
+    for (const d of [survivor, ...merged]) {
+        for (const a of d.attachment_urls || []) {
+            const key = (a && typeof a === 'object' ? a.key : null) || (typeof a === 'string' ? a : null) || JSON.stringify(a);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            attachments.push(a);
+        }
+    }
+
+    const ov = body.overrides || {};
+    const allowed = ['doc_date', 'amount', 'vendor_name', 'cat', 'sub_category', 'description', 'notes'];
+    const next = { ...survivor, updated_at: nowIso() };
+    for (const k of allowed) {
+        if (ov[k] !== undefined) next[k] = ov[k];
+    }
+    if (ov.amount !== undefined) {
+        const amt = roundMoney(ov.amount);
+        if (!(amt > 0)) throw Object.assign(new Error('Enter a valid amount.'), { status: 400 });
+        next.amount = amt;
+    }
+    if (ov.vendor_name) next.vendor_name = titleCaseVendorName(ov.vendor_name);
+    next.attachment_urls = attachments;
+    next.transaction_id = txnId;
+    next.ledgerEntryId = txnId;
+    next.status = resolveVoucherStatus(next, txnId);
+    next.merged_document_ids = [...new Set([...(survivor.merged_document_ids || []), ...mergeIds])];
+
+    // Retarget plan refs from merged rows onto the survivor when it has none of
+    // its own; otherwise clear them (same cleanup as deleteFinanceDocument).
+    let config = null;
+    const survivorPlan = await findExpensePlanRef(db, apartmentId, survivor);
+    for (const d of merged) {
+        const planRef = await findExpensePlanRef(db, apartmentId, d);
+        if (!planRef) continue;
+        // eslint-disable-next-line no-await-in-loop
+        const cfg = config || await ensureConfig(db, apartmentId);
+        if (planRef.kind === 'oneoff') {
+            const list = [...(cfg.expensePlanItems || [])];
+            const idx = list.findIndex((x) => String(x.id) === String(planRef.item_id)
+                && String(x.finance_document_id || '') === String(d._id));
+            if (idx >= 0) {
+                const item = { ...list[idx] };
+                if (!survivorPlan) {
+                    item.finance_document_id = survivorId;
+                    next.expense_plan_item_id = planRef.item_id;
+                    next.expense_plan_date = planRef.plan_date || null;
+                } else {
+                    delete item.finance_document_id;
+                }
+                list[idx] = item;
+                config = { ...cfg, expensePlanItems: list };
+            }
+        } else if (planRef.kind === 'recurring') {
+            const list = [...(cfg.expensePlanRecurring || [])];
+            const idx = list.findIndex((x) => String(x.id) === String(planRef.item_id));
+            if (idx >= 0) {
+                const prev = list[idx];
+                const links2 = { ...(prev.occurrence_finance_docs || {}) };
+                if (String(links2[planRef.plan_date] || '') === String(d._id)) {
+                    if (!survivorPlan) {
+                        links2[planRef.plan_date] = survivorId;
+                        next.expense_plan_recurring_id = planRef.item_id;
+                        next.expense_plan_date = planRef.plan_date || null;
+                    } else {
+                        delete links2[planRef.plan_date];
+                    }
+                    list[idx] = { ...prev, occurrence_finance_docs: links2 };
+                    config = { ...cfg, expensePlanRecurring: list };
+                }
+            }
+        }
+    }
+    if (config) {
+        await saveConfig(db, apartmentId, config);
+    }
+
+    // Ledger back-references: drop merged ids, ensure survivor is present.
+    if (txnId) {
+        await db.collection('ledger_entries').updateOne(
+            { _id: String(txnId) },
+            { $pull: { voucherIds: { $in: mergeIds } } },
+        );
+        await db.collection('ledger_entries').updateOne(
+            { _id: String(txnId) },
+            { $addToSet: { voucherIds: survivorId } },
+        );
+    }
+
+    await db.collection('vouchers').replaceOne({ _id: survivorId }, next);
+    await db.collection('vouchers').deleteMany({ _id: { $in: mergeIds }, ...apt(apartmentId) });
+    return { ok: true, document: next, merged: mergeIds.length };
+}
+
 async function linkFinanceDocuments(db, apartmentId, body) {
     const txnId = body.transaction_id;
     const ids = body.document_ids || [];
@@ -842,9 +1004,13 @@ async function linkFinanceDocuments(db, apartmentId, body) {
     const isFundingTxn = String(txn.type || '').toUpperCase() === 'OUT'
         && (txn.is_cash_float === true
             || String(txn.cat || '').trim().toLowerCase() === 'petty cash');
+    // …and only a txn not already hosting other bills can be 1:1 at all — once
+    // voucherIds is non-empty the row is a shared payment by definition, and
+    // mirroring would overwrite each bill's true amount with the full payment.
     const mirrorTxnAmount = ids.length === 1
         && String(txn.type || '').toUpperCase() === 'OUT'
-        && !isFundingTxn;
+        && !isFundingTxn
+        && !(Array.isArray(txn.voucherIds) && txn.voucherIds.length);
     const documents = [];
     let config = null;
     for (const id of ids) {
@@ -1153,7 +1319,7 @@ async function matchBankLine(db, apartmentId, userId, body) {
         transaction_id: body.transaction_id,
         matched_at: nowIso(),
         matched_by: userId || null,
-    });
+    }, { hit: body._lineHit || null });
     await db.collection('ledger_entries').updateOne(
         { _id: String(body.transaction_id) },
         { $addToSet: { bankLineRefs: { importId: null, lineId: body.line_id } } },
@@ -1294,6 +1460,7 @@ async function createTxnFromBankLine(db, apartmentId, userId, body) {
     await matchBankLine(db, apartmentId, userId, {
         line_id: body.line_id,
         transaction_id: res.transaction.id,
+        _lineHit: hit,
     });
     return { ok: true, txnId: res.transaction.id, ledgerBalance: res.ledgerBalance || null };
 }
@@ -1359,6 +1526,7 @@ async function createLedgerFromBankLineAuto(db, apartmentId, userId, body) {
     await matchBankLine(db, apartmentId, userId, {
         line_id: body.line_id,
         transaction_id: res.transaction.id,
+        _lineHit: hit,
     });
     return { ok: true, txnId: res.transaction.id, ledgerBalance: res.ledgerBalance || null };
 }
@@ -2887,8 +3055,11 @@ async function renameFinanceCategoryValue(db, apartmentId, body) {
     return { ok: true, counts, config };
 }
 
+// Bills actions open to accounts.bills_entry (office staff): create/edit documents
+// and read the list. Linking, unlinking and Excel import are reconciliation
+// operations — they fall through to the default accounts.edit requirement.
 export const BILLS_ACTIONS = new Set([
-    'saveFinanceDocument', 'importFinanceDocuments', 'listFinanceDocuments', 'financeDocumentsAggregates',
+    'saveFinanceDocument', 'listFinanceDocuments', 'financeDocumentsAggregates',
 ]);
 export const DELETE_ACTIONS = new Set([
     'deleteTransaction', 'deleteTransactions', 'deleteFinanceDocument',
@@ -2927,6 +3098,8 @@ export async function runFinanceMongoMutation(action, { db, apartmentId, user, b
         case 'deleteFinanceDocument':
         case 'deleteVoucher':
             return deleteFinanceDocument(db, apartmentId, body);
+        case 'mergeFinanceDocuments':
+            return mergeFinanceDocuments(db, apartmentId, user?.id, body);
         case 'importFinanceDocuments':
             return importFinanceDocuments(db, apartmentId, user?.id, body);
         case 'linkFinanceDocuments':

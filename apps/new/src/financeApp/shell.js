@@ -7,6 +7,7 @@
  * sessionStorage serialization round-trip is needed for in-shell navigation.
  */
 import { bootFinanceShellOnce, mountFinancePageContent } from './mount.js';
+import { isStaffBillsOnly } from '../financeNew/financePermissions.js';
 
 const PAGE_LOADERS = {
     reports: () => import('./pages/reports.js'),
@@ -20,11 +21,24 @@ const PAGE_LOADERS = {
 
 const DEFAULT_PAGE = 'ledger';
 
+/**
+ * Office staff (bills-entry without docs-manage) get exactly one finance page —
+ * bills & receipts in staff capture mode. Every other finance route resolves to
+ * docs for them (they have no business in ledger/recon/reports). Uses the same
+ * portalState-backed CRUD resolution as the page UI — the session ctx mirror is
+ * not reliable at routing time.
+ */
+export function financeUserIsOfficeStaffOnly() {
+    return isStaffBillsOnly();
+}
+
 /** /finance/ledger, /finance/ledger.html, /finance → page key */
 export function financePageKeyFromPath(pathname) {
     let rest = String(pathname || '').replace(/^\/finance\/?/, '');
     rest = rest.split('/')[0].replace(/\.html$/, '');
-    return PAGE_LOADERS[rest] ? rest : DEFAULT_PAGE;
+    const key = PAGE_LOADERS[rest] ? rest : DEFAULT_PAGE;
+    if (financeUserIsOfficeStaffOnly() && key !== 'docs') return 'docs';
+    return key;
 }
 
 function setStatus(msg) {
@@ -38,6 +52,11 @@ async function mountRoute(ctx, { push = false, url = null } = {}) {
     const target = url || new URL(window.location.href);
     const page = financePageKeyFromPath(target.pathname);
     const token = ++currentNavToken;
+    // Office-staff redirect: keep the URL honest about which page is actually mounted.
+    const resolvedPath = `/finance/${page}`;
+    if (target.pathname.replace(/\.html$/, '') !== resolvedPath && target.pathname.startsWith('/finance')) {
+        history.replaceState({}, '', resolvedPath);
+    }
     try {
         const loader = PAGE_LOADERS[page];
         const mod = await loader();

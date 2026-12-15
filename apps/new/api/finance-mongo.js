@@ -369,7 +369,8 @@ async function voucherAggregates(db, apartmentId) {
         ]).toArray(),
         db.collection('ledger_entries').find({
             apartment_id: apartmentId,
-            type: 'OUT',
+            // Both directions load: OUT rows feed funding (petty-cash withdrawals),
+            // IN rows feed deposits (petty-cash credits reducing the kitty).
             excluded_from_ledger: { $ne: true },
         }, {
             projection: {
@@ -399,6 +400,7 @@ async function voucherAggregates(db, apartmentId) {
     const fundingIds = [...new Set(
         (fundingTxns || [])
             .filter((t) => {
+                if (t.type === 'IN') return false;
                 if (t.exclude_from_cash_float) return false;
                 if (t.is_cash_float) return true;
                 return String(t.wallet || '').toUpperCase() === 'BANK'
@@ -414,10 +416,38 @@ async function voucherAggregates(db, apartmentId) {
     // 50-item ledger page loaded into fnFinances().txns.
     const fundingEntries = (fundingTxns || [])
         .filter((t) => {
+            if (t.type === 'IN') return false;
             if (t.exclude_from_cash_float) return false;
             if (t.is_cash_float) return true;
             return String(t.wallet || '').toUpperCase() === 'BANK'
                 && String(t.cat || '').trim().toLowerCase() === 'petty cash';
+        })
+        .map((t) => ({
+            id: String(t.id || ''),
+            type: t.type,
+            cat: t.cat,
+            wallet: t.wallet,
+            amount: parseFloat(t.amount) || 0,
+            date: t.date ? String(t.date).slice(0, 10) : null,
+            description: t.description || null,
+            vendor_name: t.vendor_name || null,
+            bank_reference: t.bank_reference || null,
+            is_cash_float: !!t.is_cash_float,
+            exclude_from_cash_float: !!t.exclude_from_cash_float,
+        }))
+        .filter((e) => e.id);
+
+    // Petty-cash credits: bank deposits that shrink the kitty. Mirrors fundingEntries
+    // so the client pool math is correct even when deposits fall outside the
+    // 50-row ledger page. A row is a deposit when cat is Petty Cash or it carries
+    // the explicit float mark.
+    const depositEntries = (fundingTxns || [])
+        .filter((t) => {
+            if (t.type !== 'IN') return false;
+            if (String(t.wallet || '').toUpperCase() !== 'BANK') return false;
+            if (t.exclude_from_cash_float) return false;
+            if (t.is_cash_float) return true;
+            return String(t.cat || '').trim().toLowerCase() === 'petty cash';
         })
         .map((t) => ({
             id: String(t.id || ''),
@@ -520,6 +550,7 @@ async function voucherAggregates(db, apartmentId) {
         fundingTransactionIds: fundingIds,
         fundingBillTotals,
         fundingEntries,
+        depositEntries,
     };
 }
 

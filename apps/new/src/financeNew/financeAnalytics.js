@@ -724,7 +724,7 @@ export const captureFinanceReportsChartPng = async (width = 1100, height = 480) 
     if (typeof Chart === 'undefined') return null;
 
     const settings = getSettings();
-    const months = analyticsPack?.months || buildMonthRange(settings.monthCount);
+    const months = analyticsPack?.months || clientMonthsForSettings(settings);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -804,13 +804,74 @@ const renderProjectionSummary = (months, sheetOnly, projectCount, cashExpenseRep
       </ul>`;
 };
 
-const getSettings = () => ({
-    monthCount: parseInt(document.getElementById('fn-fa-month-range')?.value || '6', 10),
-    pivotDimension: document.getElementById('fn-fa-pivot-dimension')?.value || 'cat',
-    sheetOnly: document.getElementById('fn-fa-sheet-only')?.checked !== false,
-    projectMonths: parseInt(document.getElementById('fn-fa-project-months')?.value || '3', 10),
-    cashExpenseReporting: getCashExpenseReportingMode(),
-});
+/** Indian financial year (April–March): FY start year for a date. Dec 2026 → FY 2026-27. */
+export const fyStartYear = (d = new Date()) =>
+    d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** Period select values: `fy:<startYear>` or `roll:<months>`. */
+export function periodMonths(periodValue) {
+    if (String(periodValue || '').startsWith('roll:')) {
+        return { monthCount: parseInt(String(periodValue).slice(5), 10) || 6 };
+    }
+    const fyYear = parseInt(String(periodValue || '').replace(/^fy:/, ''), 10);
+    const startYear = Number.isFinite(fyYear) ? fyYear : fyStartYear();
+    return {
+        startMonth: `${startYear}-04`,
+        endMonth: `${startYear + 1}-03`,
+    };
+}
+
+/** Populate the period selector: current FY default + previous FYs + rolling windows. */
+function initPeriodSelect() {
+    const sel = document.getElementById('fn-fa-period');
+    if (!sel || sel.dataset.optionsBuilt) return;
+    sel.dataset.optionsBuilt = '1';
+    const cur = fyStartYear();
+    const opts = [];
+    for (let y = cur; y >= cur - 3; y -= 1) {
+        const label = `FY ${y}–${String(y + 1).slice(2)} (Apr–Mar)${y === cur ? ' — current' : ''}`;
+        opts.push(`<option value="fy:${y}"${y === cur ? ' selected' : ''}>${label}</option>`);
+    }
+    opts.push('<option value="roll:6">Last 6 months</option>');
+    opts.push('<option value="roll:12">Last 12 months</option>');
+    opts.push('<option value="roll:18">Last 18 months</option>');
+    sel.innerHTML = opts.join('');
+}
+
+/** Client-side month list matching the server — used only for pre-pack fallbacks. */
+function clientMonthsForSettings(settings) {
+    if (settings.startMonth && settings.endMonth) {
+        const [sy, sm] = settings.startMonth.split('-').map(Number);
+        const [ey, em] = settings.endMonth.split('-').map(Number);
+        const months = [];
+        let y = sy;
+        let m = sm - 1;
+        let guard = 0;
+        while ((y < ey || (y === ey && m <= em - 1)) && guard < 48) {
+            months.push({ y, m, label: monthLabel(y, m), key: `${y}-${pad2(m + 1)}` });
+            m += 1;
+            if (m > 11) { m = 0; y += 1; }
+            guard += 1;
+        }
+        if (months.length) return months;
+    }
+    return buildMonthRange(settings.monthCount || 6);
+}
+
+const getSettings = () => {
+    initPeriodSelect();
+    const period = document.getElementById('fn-fa-period')?.value || `fy:${fyStartYear()}`;
+    return {
+        ...periodMonths(period),
+        period,
+        pivotDimension: document.getElementById('fn-fa-pivot-dimension')?.value || 'cat',
+        sheetOnly: document.getElementById('fn-fa-sheet-only')?.checked !== false,
+        projectMonths: parseInt(document.getElementById('fn-fa-project-months')?.value || '3', 10),
+        cashExpenseReporting: getCashExpenseReportingMode(),
+    };
+};
 
 const renderBalanceMetrics = () => {
     const el = document.getElementById('fn-fa-balance-metrics');
@@ -1802,7 +1863,7 @@ const wireExpensePivotMeta = () => {
         const chip = e.target.closest('[data-fa-expense-source]');
         if (!chip?.dataset.faExpenseSource) return;
         const settings = getSettings();
-        const months = buildMonthRange(settings.monthCount);
+        const months = clientMonthsForSettings(settings);
         void import('./ledgerFilter.js').then((m) => m.navigateToLedgerFromPivot({
             type: 'OUT',
             sourceScope: chip.dataset.faExpenseSource,
@@ -1832,6 +1893,8 @@ export const renderFinanceAnalytics = ({ force = false } = {}) => {
         const reportKey = `analytics:${analyticsQueryKey({
             months: settings.monthCount,
             monthCount: settings.monthCount,
+            startMonth: settings.startMonth,
+            endMonth: settings.endMonth,
             sheetOnly: settings.sheetOnly,
             cashExpenseReporting: settings.cashExpenseReporting,
             pivotDimension: settings.pivotDimension,
@@ -1855,6 +1918,8 @@ export const renderFinanceAnalytics = ({ force = false } = {}) => {
             analyticsPack = await fetchFinanceNewReport('analytics', {
                 months: settings.monthCount,
                 monthCount: settings.monthCount,
+                startMonth: settings.startMonth,
+                endMonth: settings.endMonth,
                 sheetOnly: settings.sheetOnly,
                 cashExpenseReporting: settings.cashExpenseReporting,
                 pivotDimension: settings.pivotDimension,
@@ -1885,7 +1950,7 @@ export const renderFinanceAnalytics = ({ force = false } = {}) => {
             console.warn('[financeAnalytics] voucher aggregates:', err?.message || err);
         }
 
-        const months = analyticsPack.months || buildMonthRange(settings.monthCount);
+        const months = analyticsPack.months || clientMonthsForSettings(settings);
 
         renderBalanceMetrics();
         try {
@@ -2007,7 +2072,7 @@ function syncChipLabel(selectEl) {
 
 /** Wire all filter chips so their displayed value stays in sync. */
 function initFilterChips() {
-    ['fn-fa-month-range', 'fn-fa-pivot-dimension', 'fn-fa-project-months', 'fn-fa-date-tolerance'].forEach((id) => {
+    ['fn-fa-period', 'fn-fa-pivot-dimension', 'fn-fa-project-months', 'fn-fa-date-tolerance'].forEach((id) => {
         const sel = document.getElementById(id);
         if (!sel) return;
         syncChipLabel(sel);
@@ -2053,8 +2118,11 @@ function initReportsSettings() {
 export const initFinanceAnalyticsUi = () => {
     const rerender = () => renderFinanceAnalytics();
 
+    initPeriodSelect();
     initFilterChips();
     initReportsSettings();
+
+    document.getElementById('fn-fa-period')?.addEventListener('change', rerender);
 
     const refreshBtn = document.getElementById('fn-fa-refresh-btn');
     if (refreshBtn && !refreshBtn.dataset.wired) {
@@ -2068,7 +2136,7 @@ export const initFinanceAnalyticsUi = () => {
     }
 
     // Support both prefixed (fn-fa-*) and unprefixed (fa-*) IDs for legacy compat.
-    ['fa-month-range', 'fa-sheet-only', 'fa-project-months', 'fa-date-tolerance'].forEach((id) => {
+    ['fa-sheet-only', 'fa-project-months', 'fa-date-tolerance'].forEach((id) => {
         document.getElementById(id)?.addEventListener('change', rerender);
         document.getElementById(`fn-${id}`)?.addEventListener('change', rerender);
     });

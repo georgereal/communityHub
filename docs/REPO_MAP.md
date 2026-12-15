@@ -614,6 +614,7 @@
 ├── firebase-service-account.json
 ├── package-lock.json
 ├── package.json
+├── probe-staff.tmp.mjs
 ├── vite.config.js
 ├── viteApiDev.js
 └── viteAppLayout.js
@@ -1624,6 +1625,7 @@ Schema + RLS migrations. **Run manually** in the Supabase SQL Editor (see `docs/
 | AGENTS.md | Repo config / entry point |
 | firebase-service-account.json | Repo config / entry point |
 | package.json | Repo config / entry point |
+| probe-staff.tmp.mjs | Repo config / entry point |
 | vite.config.js | Repo config / entry point |
 | viteApiDev.js | Repo config / entry point |
 | viteAppLayout.js | Repo config / entry point |

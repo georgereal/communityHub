@@ -105,7 +105,7 @@ async function runReport(req, report, body = {}) {
 /**
  * Map method + path segments → { kind, action|report, bodyPatch, collection }
  */
-function resolveRoute(method, parts, body, query) {
+export function resolveRoute(method, parts, body, query) {
     const m = method.toUpperCase();
     const [a, b, c] = parts;
     const q = query || {};
@@ -258,6 +258,7 @@ function resolveRoute(method, parts, body, query) {
         }
         if (m === 'POST' && b === 'import') return { kind: 'mutation', action: 'importFinanceDocuments', collection: 'vouchers' };
         if (m === 'POST' && b === 'link') return { kind: 'mutation', action: 'linkFinanceDocuments', collection: 'vouchers' };
+        if (m === 'POST' && b === 'merge') return { kind: 'mutation', action: 'mergeFinanceDocuments', collection: 'vouchers' };
         if (m === 'POST' && b === 'unlink') return { kind: 'mutation', action: 'unlinkFinanceDocuments', collection: 'vouchers' };
         if (m === 'POST' && b === 'sync-categories') return { kind: 'mutation', action: 'syncFinanceDocumentCategories', collection: 'vouchers' };
     }
@@ -393,6 +394,8 @@ function resolveRoute(method, parts, body, query) {
                 sheetOnly: q.sheetOnly,
                 cashExpenseReporting: q.cashExpenseReporting,
                 pivotDimension: q.pivotDimension,
+                startMonth: q.startMonth,
+                endMonth: q.endMonth,
             },
         };
     }
@@ -571,6 +574,8 @@ export default async function handler(req, res) {
             sheetOnly: getQueryParam(req, 'sheetOnly'),
             cashExpenseReporting: getQueryParam(req, 'cashExpenseReporting'),
             pivotDimension: getQueryParam(req, 'pivotDimension'),
+            startMonth: getQueryParam(req, 'startMonth'),
+            endMonth: getQueryParam(req, 'endMonth'),
         };
         // Excel-style column filters — pass any col_* query param through.
         // nobroker table: f_<col>=expr filters and drill_* pivot params too.

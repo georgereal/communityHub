@@ -26,6 +26,11 @@ function storageKey(apartmentId) {
 export function analyticsQueryKey(payload = {}) {
     return JSON.stringify({
         months: Number(payload.months ?? payload.monthCount ?? 6),
+        // Explicit month-range (FY reporting) must participate in the key —
+        // otherwise every period collapses to the same cache entry and the
+        // pack is reused across period switches without a refetch.
+        startMonth: payload.startMonth || null,
+        endMonth: payload.endMonth || null,
         sheetOnly: payload.sheetOnly !== false && payload.sheetOnly !== '0',
         cashExpenseReporting: payload.cashExpenseReporting || 'petty_bank',
         pivotDimension: payload.pivotDimension || 'cat',

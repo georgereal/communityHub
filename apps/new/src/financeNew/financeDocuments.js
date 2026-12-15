@@ -24,7 +24,7 @@ import { postFnMutation, filesToBase64Payload } from './mongoMutations.js';
 import { renderFdocColHeader, wireFdocExcelColFilters, fdocServerListParams } from './docsColFilter.js';
 import { withButtonBusy } from '../buttonBusy.js';
 import { applySavedTransactionLocally } from './ledgerTxnLocal.js';
-import { computeCashFloatStore, isBankPettyFunding } from './cashFloat.js';
+import { computeCashFloatStore, isBankPettyDeposit, isBankPettyFunding } from './cashFloat.js';
 import {
   wireClassifyCombobox,
   setClassifyInputState,
@@ -1652,17 +1652,64 @@ const renderAttachDocCandidateRows = (docs) => {
   if (!docs.length) {
     return '<p class="fa-panel__hint" style="margin:0.5rem 0;">No unlinked bills or receipts match. Create one from this ledger line, or clear the search.</p>';
   }
+  const sel = linkPicker.attachSelection || new Set();
   return docs.map((d) => {
     const date = d.doc_date
       ? new Date(`${String(d.doc_date).slice(0, 10)}T12:00:00`).toLocaleDateString('en-GB', {
         day: '2-digit', month: 'short', year: '2-digit',
       })
       : '—';
-    return `<button type="button" class="fdoc-link-row" data-link-doc="${esc(d.id)}">
+    const on = sel.has(d.id);
+    return `<button type="button" class="fdoc-link-row${on ? ' fdoc-link-row--selected' : ''}" data-link-doc="${esc(d.id)}" aria-pressed="${on}">
+      <span class="fdoc-link-row__check" aria-hidden="true">${on ? '<i class="fa-solid fa-square-check"></i>' : '<i class="fa-regular fa-square"></i>'}</span>
       <span class="fdoc-link-row__main">${esc(date)} · ${d.kind === 'IN' ? 'Receipt' : 'Bill'} · ${esc(categoryDisplayLabel(d.cat))} · ${formatMoney(d.amount)}</span>
       <span class="fdoc-link-row__sub">${esc(formatVendorParticulars(d.vendor_name, d.description))} · ${esc(bookStatusLabel(d))}</span>
     </button>`;
   }).join('');
+};
+
+/** Sticky footer for attach-to-txn: live comparison of the ticked docs' total
+ * against the ledger row amount — the intuitive cue for multi-bill payments. */
+const syncAttachBar = () => {
+  const bar = document.getElementById('fn-fdoc-link-attachbar');
+  const summary = document.getElementById('fn-fdoc-link-attachbar-summary');
+  const go = document.getElementById('fn-fdoc-link-attachbar-go');
+  if (!bar) return;
+  const active = linkPicker.mode === 'attach-to-txn';
+  bar.hidden = !active;
+  if (!active) return;
+
+  const txn = (fnFinances().txns || []).find((t) => t.id === linkPicker.txnId);
+  const txnAmt = txn ? Math.abs(parseFloat(txn.amount) || 0) : 0;
+  const sel = linkPicker.attachSelection || new Set();
+  const pool = linkPicker.attachPool || [];
+  const total = round2(pool.filter((d) => sel.has(d.id)).reduce((s, d) => s + (parseFloat(d.amount) || 0), 0));
+  const n = sel.size;
+
+  if (go) {
+    go.disabled = n === 0;
+    go.textContent = n > 1 ? `Link ${n} bills` : 'Link';
+  }
+  if (summary) {
+    if (!n) {
+      summary.innerHTML = txnAmt > 0
+        ? `Tick bills for this payment — ledger row <strong>${formatMoney(txnAmt)}</strong>`
+        : 'Tick bills or receipts to link';
+      return;
+    }
+    const base = `<strong>${n} selected</strong> · total <strong>${formatMoney(total)}</strong>`;
+    if (!(txnAmt > 0)) {
+      summary.innerHTML = base;
+      return;
+    }
+    const diff = round2(txnAmt - total);
+    const chip = Math.abs(diff) < 0.02
+      ? '<span class="fdoc-status fdoc-status--linked">matches the payment</span>'
+      : diff > 0
+        ? `<span class="fdoc-status fdoc-status--open">${formatMoney(diff)} short of ${formatMoney(txnAmt)}</span>`
+        : `<span class="fdoc-status fdoc-status--open">${formatMoney(-diff)} over ${formatMoney(txnAmt)}</span>`;
+    summary.innerHTML = `${base} ${chip}`;
+  }
 };
 
 const refreshAfterLedgerDocLink = () => {
@@ -1672,12 +1719,13 @@ const refreshAfterLedgerDocLink = () => {
   window.refreshExpensePlanDetail?.();
 };
 
-const linkDocToKnownTxn = async (docId) => {
+const linkDocsToKnownTxn = async (docIds) => {
   const txnId = linkPicker.txnId;
-  if (!txnId || !docId) return;
+  const ids = Array.isArray(docIds) ? docIds.filter(Boolean) : [docIds].filter(Boolean);
+  if (!txnId || !ids.length) return;
   const result = await postFnMutation('linkFinanceDocuments', {
     transaction_id: txnId,
-    document_ids: [docId],
+    document_ids: ids,
     sync_categories: true,
   });
   (result.documents || []).forEach(applyDocLocally);
@@ -1701,20 +1749,19 @@ export const openAttachDocsToLedgerModal = (txnId) => {
   const searchWrap = document.getElementById('fn-fdoc-link-search-wrap');
   const searchEl = document.getElementById('fn-fdoc-link-search');
   const titleEl = document.getElementById('fn-fdoc-link-title');
-  if (!modal) {
-    alert('Open Bills & receipts once to load linking tools, then try again.');
-    return;
-  }
+
 
   linkPicker.docIds = [];
   linkPicker.mode = 'attach-to-txn';
   linkPicker.txnId = txnId;
   linkPicker.search = '';
   linkPicker.includeWalletFloat = true;
+  linkPicker.attachSelection = new Set();
+  linkPicker.attachPool = [];
 
-  if (titleEl) titleEl.textContent = 'Link bill or receipt';
+  if (titleEl) titleEl.textContent = 'Link bills or receipts';
   if (hint) {
-    hint.textContent = 'Pick an unlinked bill or receipt for this ledger line. Prefer matching amount and type.';
+    hint.textContent = 'Tick one or more unlinked bills for this payment — several bills can share one bank row. The footer compares their total against the payment.';
   }
   if (searchWrap) searchWrap.hidden = false;
   if (searchEl) {
@@ -1740,7 +1787,13 @@ const refreshLinkModalList = async () => {
   if (linkPicker.mode === 'attach-to-txn') {
     const results = await unlinkedDocsForLedgerAttach(linkPicker.txnId, linkPicker.search);
     if (seq !== linkListSeq) return;
+    // merge into the pool so selections survive searches that hide a row
+    const pool = linkPicker.attachPool || [];
+    const known = new Set(pool.map((d) => d.id));
+    results.forEach((d) => { if (!known.has(d.id)) pool.push(d); });
+    linkPicker.attachPool = pool;
     list.innerHTML = renderAttachDocCandidateRows(results);
+    syncAttachBar();
     return;
   }
 
@@ -1793,6 +1846,7 @@ const closeLinkModal = () => {
 };
 
 const openLinkModal = (docIds, { walletDeposit = false } = {}) => {
+  ensureLinkModalWired();
   linkPicker.docIds = Array.isArray(docIds) ? docIds : [];
   const modal = document.getElementById('fn-fdoc-link-modal');
   const hint = document.getElementById('fn-fdoc-link-hint');
@@ -1972,6 +2026,19 @@ const linkSelectedDocsToTxn = async (txnId) => {
     else if (cashDeskDeposit > 0) {
       applySavedTransactionLocally({ ...txn, cash_desk_deposit: cashDeskDeposit });
     }
+    // Depositing cash to the bank shrinks the kitty by the credit row itself —
+    // flag it as cash float so the symmetric pool math picks it up. The category
+    // is left untouched (the is_cash_float mark alone qualifies the row); the
+    // desk-deposit guard in the pool math prevents double-counting. Applied last —
+    // it is the newest server state for this row.
+    try {
+      const flagRes = await postFnMutation('setCashFloatFlag', {
+        transaction_id: txnId,
+        is_cash_float: true,
+        set_petty_cash_cat: false,
+      });
+      if (flagRes.transaction) applySavedTransactionLocally(flagRes.transaction);
+    } catch { /* link already succeeded — flag can be set manually from the ledger row */ }
     closeLinkModal();
     renderFinanceDocumentsPage();
     window.renderCashLedger?.();
@@ -2924,8 +2991,12 @@ const computeBillsCashFloatSummary = () => {
   const store = computeCashFloatStore();
   const funding = [...store.funding];
   const txns = fnFinances().txns || [];
+  // Explicitly float-marked rows supplement the cat-based funding buckets.
+  // Direction matters: IN rows marked as float are deposits back to bank and
+  // reduce the pool (handled via store.deposits) — they must never add to funding.
   const marked = txns.filter((t) =>
     t.is_cash_float
+    && t.type !== 'IN'
     && !t.exclude_from_cash_float
     && !funding.some((f) => f.id === t.id),
   );
@@ -2961,11 +3032,19 @@ const computeBillsCashFloatSummary = () => {
   const receiptsAmt = round2(cashIn.reduce((s, d) => s + (parseFloat(d.amount) || 0), 0));
   const deposited = cashIn.filter((d) => bookStatus(d) === 'linked' && d.transaction_id);
   const depositedAmt = round2(deposited.reduce((s, d) => s + (parseFloat(d.amount) || 0), 0));
-  const receiptsOnHand = round2(receiptsAmt - depositedAmt);
+  // Receipts count into the pool gross from the moment they are entered — cash is
+  // fungible. Linking a receipt to a bank deposit is provenance-only; the pool
+  // shrinks when the deposit credit row itself is petty-flagged (see depositsTotal),
+  // so subtracting linked receipts here would double-count the outflow.
+  const receiptsOnHand = receiptsAmt;
 
+  const depositsTotal = round2((store.depositsTotal != null ? store.depositsTotal : (store.deposits || []).reduce((s, t) => s + Math.abs(parseFloat(t.amount) || 0), 0)));
+  const depositIds = new Set((store.deposits || []).map((t) => String(t.id || '')));
+  // Legacy modal-based desk deposits still count — except rows that are themselves
+  // petty deposits, where the full amount already subtracts (no double-count).
   const deskDeposits = round2(
     txns
-      .filter((t) => t.type === 'IN' && (t.wallet || 'CASH') === 'BANK')
+      .filter((t) => t.type === 'IN' && (t.wallet || 'CASH') === 'BANK' && !depositIds.has(String(t.id)))
       .reduce((s, t) => s + Math.max(0, parseFloat(t.cash_desk_deposit) || 0), 0),
   );
 
@@ -2982,7 +3061,7 @@ const computeBillsCashFloatSummary = () => {
     : round2((opening.amount != null ? openingAmt : 0) + bankUnused);
   const unused = bucketLeft;
   const funded = round2(bankFunded + receiptsAmt);
-  const remaining = round2(bucketLeft + receiptsOnHand - deskDeposits);
+  const remaining = round2(bucketLeft + receiptsOnHand - deskDeposits - depositsTotal);
 
   return {
     funding: allFunding,
@@ -2998,6 +3077,8 @@ const computeBillsCashFloatSummary = () => {
     depositedAmt,
     depositedCount: deposited.length,
     receiptsOnHand,
+    depositsTotal,
+    depositsList: store.deposits || [],
     deskDeposits,
     bankUnused,
     bookUnused,
@@ -3149,13 +3230,14 @@ const listCashToBankDeposits = () => {
     if (seen.has(t.id)) return;
     if (t.type !== 'IN' || (t.wallet || 'CASH') !== 'BANK') return;
     const fromWallet = round2(Math.max(0, parseFloat(t.cash_desk_deposit) || 0));
-    if (fromWallet <= 0.009) return;
+    const pettyDeposit = isBankPettyDeposit(t) || (t.is_cash_float && !t.exclude_from_cash_float);
+    if (!pettyDeposit && fromWallet <= 0.009) return;
     rows.push({
       t,
       receiptsAmt: 0,
       receiptCount: 0,
-      fromWallet,
-      offDesk: fromWallet,
+      fromWallet: pettyDeposit ? round2(Math.abs(parseFloat(t.amount) || 0)) : fromWallet,
+      offDesk: pettyDeposit ? round2(Math.abs(parseFloat(t.amount) || 0)) : fromWallet,
     });
   });
 
@@ -3165,7 +3247,7 @@ const listCashToBankDeposits = () => {
 const renderCashToBankTableHtml = (summary = {}) => {
   const rows = listCashToBankDeposits();
   if (!rows.length) {
-    return `<p class="fdoc-funding-empty">None yet. Use Deposit to bank on open cash receipts.</p>`;
+    return `<p class="fdoc-funding-empty">None yet. Mark a bank credit as cash float (wallet icon on the ledger row) when you deposit petty cash.</p>`;
   }
 
   const body = rows.map(({ t, receiptsAmt, receiptCount, fromWallet, offDesk }) => {
@@ -3336,47 +3418,47 @@ const syncBulkActionButtons = () => {
   const openReceiptIds = openDocs
     .filter((d) => d.kind === 'IN' && paymentInfo(d).mode === 'cash')
     .map((d) => d.id);
-  const openExpenseIds = openDocs
-    .filter((d) => d.kind === 'OUT' && paymentInfo(d).mode === 'cash')
-    .map((d) => d.id);
 
-  const actionLabel = (full, short) =>
-    `<span class="fdoc-action-full">${full}</span><span class="fdoc-action-short">${short}</span>`;
+  const selected = selectedIds.length;
+  const cluster = document.getElementById('fn-fdoc-bulk-cluster');
+  if (cluster) cluster.hidden = selected === 0;
+  const countEl = document.getElementById('fn-fdoc-bulk-count');
+  if (countEl) countEl.textContent = `${selected} selected`;
 
+  // Link is contextual like Deposit: visible only when ticked rows include
+  // unlinked paid bills/receipts. Ticking several and linking in one shot is how
+  // multiple bills attach to a single shared bank payment — the many-to-one path.
   const linkBtn = document.getElementById('fn-fdoc-bulk-link');
   if (linkBtn) {
+    linkBtn.hidden = openIds.length === 0;
     linkBtn.disabled = openIds.length === 0;
-    const count = openIds.length ? ` (${openIds.length})` : '';
-    const full = openReceiptIds.length && !openExpenseIds.length
-      ? `Link to bank deposit${count}`
-      : openExpenseIds.length && !openReceiptIds.length
-        ? `Link to bucket${count}`
-        : `Link selected${count}`;
-    const short = `Link${count}`;
-    linkBtn.title = full;
-    linkBtn.innerHTML = `<i class="fa-solid fa-link" aria-hidden="true"></i> ${actionLabel(full, short)}`;
+    linkBtn.title = openIds.length > 1
+      ? `Link ${openIds.length} bills/receipts to one bank payment or petty-cash bucket — many bills can share one ledger row`
+      : 'Link this bill/receipt to a bank payment or petty-cash bucket';
   }
 
+  const mergeBtn = document.getElementById('fn-fdoc-bulk-merge');
+  if (mergeBtn) {
+    mergeBtn.disabled = selected < 2;
+    mergeBtn.title = selected < 2
+      ? 'Tick two or more rows to merge them into one record'
+      : `Merge ${selected} rows into one record — files combine, details editable`;
+  }
+
+  // Deposit is contextual: only meaningful — therefore only visible — when the
+  // selection contains open cash receipts.
   const depositBtn = document.getElementById('fn-fdoc-deposit-wallet');
   if (depositBtn) {
-    if (openReceiptIds.length) {
-      const full = `Deposit to bank (${openReceiptIds.length})`;
-      depositBtn.title = full;
-      depositBtn.innerHTML = `<i class="fa-solid fa-building-columns" aria-hidden="true"></i> ${actionLabel(full, `Deposit (${openReceiptIds.length})`)}`;
-    } else {
-      depositBtn.title = 'Deposit wallet to bank';
-      depositBtn.innerHTML = `<i class="fa-solid fa-building-columns" aria-hidden="true"></i> ${actionLabel('Deposit wallet to bank', 'Deposit')}`;
-    }
+    depositBtn.hidden = openReceiptIds.length === 0;
+    depositBtn.title = `Deposit ${openReceiptIds.length} cash receipt${openReceiptIds.length === 1 ? '' : 's'} into the bank — moves money out of the wallet float`;
   }
 
   const delBtn = document.getElementById('fn-fdoc-bulk-delete');
   if (delBtn) {
-    const allowDelete = canDeleteFinanceDocs();
-    delBtn.disabled = !allowDelete || selectedIds.length === 0;
-    const count = selectedIds.length ? ` (${selectedIds.length})` : '';
-    const full = `Delete selected${count}`;
-    delBtn.title = full;
-    delBtn.innerHTML = `<i class="fa-solid fa-trash-can" aria-hidden="true"></i> ${actionLabel(full, `Delete${count}`)}`;
+    delBtn.disabled = !canDeleteFinanceDocs() || selected === 0;
+    delBtn.title = selected
+      ? `Permanently delete ${selected} bill(s)/receipt(s) — cannot be undone`
+      : 'Tick rows to delete them';
   }
   refreshCapabilityGates(document.getElementById('fn-subview-finance-docs') || document);
 };
@@ -3397,6 +3479,142 @@ const selectedOpenCashReceiptIds = () =>
     const doc = (fnFinances().financeDocuments || []).find((d) => d.id === id);
     return doc && doc.kind === 'IN' && paymentInfo(doc).mode === 'cash';
   });
+
+/** Rows currently selected in the table, as documents. */
+const selectedDocs = () =>
+  selectedDocIds()
+    .map((id) => (fnFinances().financeDocuments || []).find((d) => String(d.id) === String(id)))
+    .filter(Boolean);
+
+const mergeFieldValues = (doc) => ({
+  doc_date: String(doc.doc_date || '').slice(0, 10),
+  amount: doc.amount,
+  vendor_name: doc.vendor_name || '',
+  cat: doc.cat || '',
+  description: doc.description || '',
+});
+
+const fillMergeFields = (doc) => {
+  const v = mergeFieldValues(doc);
+  document.getElementById('fn-fdoc-merge-date').value = v.doc_date;
+  document.getElementById('fn-fdoc-merge-amount').value = v.amount ?? '';
+  document.getElementById('fn-fdoc-merge-vendor').value = v.vendor_name;
+  document.getElementById('fn-fdoc-merge-description').value = v.description;
+  const catSel = document.getElementById('fn-fdoc-merge-category');
+  if (catSel) {
+    const isIncome = doc.kind === 'IN';
+    const opts = buildCategoryOptions(isIncome);
+    catSel.innerHTML = opts.map((c) => {
+      const val = typeof c === 'object' ? (c.value || c.name || c) : c;
+      const label = typeof c === 'object' ? (c.label || c.name || c) : categoryDisplayLabel(c);
+      return `<option value="${String(val).replace(/"/g, '&quot;')}">${label}</option>`;
+    }).join('');
+    if (v.cat && ![...catSel.options].some((o) => o.value === v.cat)) {
+      const opt = document.createElement('option');
+      opt.value = v.cat;
+      opt.textContent = categoryDisplayLabel(v.cat);
+      catSel.appendChild(opt);
+    }
+    catSel.value = v.cat || catSel.options[0]?.value || '';
+  }
+};
+
+const closeMergeModal = () => {
+  const modal = document.getElementById('fn-fdoc-merge-modal');
+  if (modal) modal.hidden = true;
+};
+
+const openMergeModal = () => {
+  const docs = selectedDocs();
+  if (docs.length < 2) {
+    alert('Tick two or more rows to merge.');
+    return;
+  }
+  const kinds = new Set(docs.map((d) => (d.kind === 'IN' ? 'IN' : 'OUT')));
+  if (kinds.size > 1) {
+    alert('Bills and receipts cannot be merged together — tick rows of one type.');
+    return;
+  }
+  const links = new Set(docs.map((d) => d.transaction_id || d.ledgerEntryId).filter(Boolean).map(String));
+  if (links.size > 1) {
+    alert('These rows are linked to different ledger entries — unlink them first, then merge.');
+    return;
+  }
+
+  const modal = document.getElementById('fn-fdoc-merge-modal');
+  const rowsEl = document.getElementById('fn-fdoc-merge-rows');
+  if (!modal || !rowsEl) return;
+
+  rowsEl.innerHTML = docs.map((d, i) => {
+    const files = (d.attachment_urls || []).length;
+    const date = d.doc_date
+      ? new Date(d.doc_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })
+      : '—';
+    const main = [d.vendor_name, d.description].filter(Boolean).join(' — ') || '(no details)';
+    const linked = (d.transaction_id || d.ledgerEntryId) ? ' · linked' : '';
+    return `<label class="fdoc-merge-row">
+      <input type="radio" name="fn-fdoc-merge-primary" value="${d.id}"${i === 0 ? ' checked' : ''} />
+      <span class="fdoc-merge-row__main">${main.replace(/</g, '&lt;')}</span>
+      <span class="fdoc-merge-row__meta">${date} · ${formatMoney(d.amount)} · ${files} file${files === 1 ? '' : 's'}${linked}</span>
+    </label>`;
+  }).join('');
+
+  const totalFiles = docs.reduce((n, d) => n + (d.attachment_urls || []).length, 0);
+  const filesEl = document.getElementById('fn-fdoc-merge-files');
+  if (filesEl) {
+    filesEl.textContent = totalFiles
+      ? `${totalFiles} file${totalFiles === 1 ? '' : 's'} across all rows will be attached to the merged record — nothing is lost.`
+      : 'No files on any of the selected rows.';
+  }
+
+  fillMergeFields(docs[0]);
+  rowsEl.onchange = (e) => {
+    const radio = e.target.closest('input[name="fn-fdoc-merge-primary"]');
+    if (!radio) return;
+    const doc = docs.find((d) => String(d.id) === String(radio.value));
+    if (doc) fillMergeFields(doc);
+  };
+
+  modal.hidden = false;
+};
+
+const confirmMergeDocs = async () => {
+  const survivorId = document.querySelector('input[name="fn-fdoc-merge-primary"]:checked')?.value;
+  const docs = selectedDocs();
+  const survivor = docs.find((d) => String(d.id) === String(survivorId));
+  if (!survivor) return;
+  const mergeIds = docs.map((d) => String(d.id)).filter((id) => id !== String(survivorId));
+
+  const amount = parseFloat(document.getElementById('fn-fdoc-merge-amount').value);
+  if (!(amount > 0)) {
+    alert('Enter a valid amount.');
+    return;
+  }
+  const docDate = document.getElementById('fn-fdoc-merge-date').value;
+  if (!docDate) {
+    alert('Date is required.');
+    return;
+  }
+  const overrides = {
+    doc_date: docDate,
+    amount,
+    vendor_name: document.getElementById('fn-fdoc-merge-vendor').value.trim() || null,
+    cat: document.getElementById('fn-fdoc-merge-category').value || null,
+    description: document.getElementById('fn-fdoc-merge-description').value.trim() || null,
+  };
+
+  const result = await postFnMutation('mergeFinanceDocuments', {
+    survivor_id: survivorId,
+    merge_ids: mergeIds,
+    overrides,
+  });
+
+  for (const id of mergeIds) removeDocLocally(id);
+  if (result?.document) applyDocLocally(result.document);
+  closeMergeModal();
+  renderFinanceDocumentsPage();
+  window.renderCashLedger?.();
+};
 
 const bulkDeleteSelectedDocs = async () => {
   if (!canDeleteFinanceDocs()) {
@@ -3603,15 +3821,19 @@ const paintFinanceDocumentsTable = () => {
             : linkedWallet === 'BANK' ? 'Bank'
               : linkedWallet === 'CASH' ? 'Cash'
                 : '—';
+    const staffCanTouch = staffOnly && status !== 'linked';
+    const canAttachRow = manage || staffCanTouch;
     const menuItems = [];
-    menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-cap="accounts.docs_manage" data-fdoc-attach="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Attach file or photo</button>`);
+    if (canAttachRow) {
+      menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-fdoc-attach="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> Attach file or photo</button>`);
+    }
     if (cashFloatBtn) {
       menuItems.push(cashFloatBtn
         .replace('class="btn btn-outline btn--small btn--icon"', 'class="fdoc-attach-menu__item"')
         .replace(/(<i class="fa-(?:regular|solid) fa-wallet" aria-hidden="true"><\/i>)/, '$1 Cash float'));
     }
-    if (manage) {
-      menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-cap="accounts.docs_manage" data-fdoc-edit="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button>`);
+    if (manage || staffCanTouch) {
+      menuItems.push(`<button type="button" class="fdoc-attach-menu__item" data-fdoc-edit="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit${staffOnly && !manage ? ' (unlinked)' : ''}</button>`);
     }
     if (manage && canDeleteFinanceDocs()) {
       menuItems.push(`<button type="button" class="fdoc-attach-menu__item fdoc-attach-menu__item--danger" data-cap="accounts.delete" data-fdoc-del="${esc(d.id)}" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Delete</button>`);
@@ -3879,7 +4101,56 @@ const syncSelectedCategories = async () => {
 };
 
 /** Wire link-modal controls once so ledger edit can open them without visiting Bills first. */
+
+/**
+ * The link modal is a self-contained tool used from BOTH the docs page and the
+ * ledger page — it must not depend on the docs fragment having rendered. Inject
+ * into body on first use. (Was previously nested in docs.html, which broke the
+ * ledger-row attach flow with "Open Bills & receipts once…".)
+ */
+const LINK_MODAL_HTML = `<div id="fn-fdoc-link-modal" class="fdoc-link-modal" hidden>
+            <div class="fdoc-link-modal__backdrop" id="fn-fdoc-link-backdrop"></div>
+            <div class="fdoc-link-modal__panel" role="dialog" aria-labelledby="fdoc-link-title">
+              <div class="fdoc-link-modal__head">
+                <h3 id="fn-fdoc-link-title" class="fa-panel__title" style="margin:0;">Link to ledger row</h3>
+                <button type="button" class="btn btn-outline btn--small" id="fn-fdoc-link-close">Close</button>
+              </div>
+              <p id="fn-fdoc-link-hint" class="fa-panel__hint"></p>
+              <div id="fn-fdoc-link-search-wrap" class="fdoc-link-search-wrap" hidden>
+                <input type="search" id="fn-fdoc-link-search" class="expense-combobox" placeholder="Search cheque #, vendor, narration, amount…" autocomplete="off" />
+                <span class="fa-info-anchor">
+                  <button type="button" class="fa-info-btn" data-fa-info aria-expanded="false" aria-controls="fn-fdoc-link-search-tip" title="Search syntax help">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span class="sr-only">Search syntax help</span>
+                  </button>
+                  <span class="fa-info-tip fa-info-tip--wide fa-info-tip--right" id="fn-fdoc-link-search-tip" hidden role="tooltip"><strong>Search syntax</strong> — same as the ledger search<br />
+                    • <strong>Plain text</strong> — cheque #, vendor, narration, amount: <code>bescom</code><br />
+                    • <strong>Wildcards</strong> — <code>bes*com</code>, <code>ch?que</code><br />
+                    • <strong>Month</strong> — <code>nov</code>, <code>nov 2026</code><br />
+                    • <strong>Exact day</strong> — <code>13-11-2026</code><br />
+                    • <strong>Range</strong> — <code>01-11-2026 to 30-11-2026</code></span>
+                </span>
+              </div>
+              <label id="fn-fdoc-link-wallet-wrap" class="fdoc-link-wallet-wrap" hidden>
+                <input type="checkbox" id="fn-fdoc-link-wallet-float" checked />
+                <span>Use wallet float when bank deposit ≠ selected receipts</span>
+              </label>
+              <div id="fn-fdoc-link-list" class="fdoc-link-list"></div>
+              <div id="fn-fdoc-link-attachbar" class="fdoc-link-attachbar" hidden>
+                <span id="fn-fdoc-link-attachbar-summary" class="fdoc-link-attachbar__summary"></span>
+                <button type="button" class="fdoc-bulk-btn fdoc-bulk-btn--primary" id="fn-fdoc-link-attachbar-go" disabled>Link</button>
+              </div>
+            </div>
+          </div>`;
+
+const ensureLinkModalDom = () => {
+  if (!document.getElementById('fn-fdoc-link-modal')) {
+    document.body.insertAdjacentHTML('beforeend', LINK_MODAL_HTML);
+  }
+};
+
 const ensureLinkModalWired = () => {
+  ensureLinkModalDom();
   const modal = document.getElementById('fn-fdoc-link-modal');
   if (!modal || modal.dataset.linkWired === '1') return;
   modal.dataset.linkWired = '1';
@@ -3907,12 +4178,24 @@ const ensureLinkModalWired = () => {
     linkPicker.includeWalletFloat = !!e.target.checked;
     refreshLinkModalList();
   });
+  document.getElementById('fn-fdoc-link-attachbar-go')?.addEventListener('click', () => {
+    const ids = [...(linkPicker.attachSelection || [])];
+    if (!ids.length || !linkPicker.txnId) return;
+    void linkDocsToKnownTxn(ids).catch((err) => alert(err?.message || 'Link failed.'));
+  });
   document.getElementById('fn-fdoc-link-list')?.addEventListener('click', (e) => {
     const docBtn = e.target.closest('[data-link-doc]');
     if (docBtn && linkPicker.mode === 'attach-to-txn') {
       const docId = docBtn.dataset?.linkDoc;
       if (!docId) return;
-      void linkDocToKnownTxn(docId).catch((err) => alert(err?.message || 'Link failed.'));
+      const sel = linkPicker.attachSelection || (linkPicker.attachSelection = new Set());
+      if (sel.has(docId)) sel.delete(docId); else sel.add(docId);
+      const on = sel.has(docId);
+      docBtn.classList.toggle('fdoc-link-row--selected', on);
+      docBtn.setAttribute('aria-pressed', String(on));
+      const check = docBtn.querySelector('.fdoc-link-row__check');
+      if (check) check.innerHTML = on ? '<i class="fa-solid fa-square-check"></i>' : '<i class="fa-regular fa-square"></i>';
+      syncAttachBar();
       return;
     }
     const btn = e.target.closest('[data-link-txn]');
@@ -3996,27 +4279,25 @@ export function initFinanceDocumentsPage() {
   document.getElementById('fn-fdoc-table-body')?.addEventListener('change', (e) => {
     if (e.target.closest('.fdoc-row-check')) syncBulkActionButtons();
   });
+  document.getElementById('fn-fdoc-deposit-wallet')?.addEventListener('click', () => {
+    const receiptIds = selectedOpenCashReceiptIds();
+    if (receiptIds.length) openLinkModal(receiptIds);
+  });
   document.getElementById('fn-fdoc-bulk-link')?.addEventListener('click', () => {
     const ids = selectedUnlinkedDocIds();
     if (!ids.length) {
-      alert('Select at least one paid (unlinked) bill or receipt to link.');
+      alert('Tick at least one paid (unlinked) bill or receipt to link.');
       return;
     }
     openLinkModal(ids);
   });
-  document.getElementById('fn-fdoc-deposit-wallet')?.addEventListener('click', () => {
-    const receiptIds = selectedOpenCashReceiptIds();
-    if (receiptIds.length) {
-      openLinkModal(receiptIds);
-      return;
-    }
-    const ok = confirm(
-      'No cash receipts selected.\n\n'
-      + 'Tip: tick one or more paid cash receipts first, then Deposit to bank.\n\n'
-      + 'Continue with wallet float only (no receipts)?',
-    );
-    if (!ok) return;
-    openLinkModal([], { walletDeposit: true });
+  document.getElementById('fn-fdoc-bulk-merge')?.addEventListener('click', openMergeModal);
+  document.getElementById('fn-fdoc-merge-close')?.addEventListener('click', closeMergeModal);
+  document.getElementById('fn-fdoc-merge-cancel')?.addEventListener('click', closeMergeModal);
+  document.getElementById('fn-fdoc-merge-backdrop')?.addEventListener('click', closeMergeModal);
+  document.getElementById('fn-fdoc-merge-confirm')?.addEventListener('click', () => {
+    const btn = document.getElementById('fn-fdoc-merge-confirm');
+    void withButtonBusy(btn, 'Merging…', confirmMergeDocs);
   });
   document.getElementById('fn-fdoc-bulk-delete')?.addEventListener('click', () => {
     const btn = document.getElementById('fn-fdoc-bulk-delete');

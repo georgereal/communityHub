@@ -26,6 +26,7 @@ const MUTATION_PACKS = {
     saveFinanceDocument: ['vouchers', 'voucherAggregates'],
     saveVoucher: ['vouchers', 'voucherAggregates'],
     deleteFinanceDocument: ['vouchers', 'voucherAggregates'],
+    mergeFinanceDocuments: ['vouchers', 'voucherAggregates', 'ledger'],
     deleteVoucher: ['vouchers', 'voucherAggregates'],
     importFinanceDocuments: ['vouchers', 'voucherAggregates'],
     linkFinanceDocuments: ['vouchers', 'voucherAggregates', 'ledger', 'ledgerSummary'],
